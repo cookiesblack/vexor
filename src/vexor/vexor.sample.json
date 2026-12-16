@@ -1,0 +1,21 @@
+{
+  "message_mode": "messagebox",
+  "welcome_message": "Selamat datang. Aplikasi ini dilindungi Vexor.",
+  "temper_detect_message": "File aplikasi telah dimodifikasi. Program dihentikan.",
+  "debuger_detect_message": "Debugger terdeteksi. Program dihentikan.",
+  "expired_message": "Masa berlaku lisensi telah habis. Hubungi penyedia aplikasi.",
+  "default_expired": "30d",
+  "expiry": null,
+  "report_url": "https://api.contoh.com/vexor/report",
+  "license_check_url": "https://api.contoh.com/vexor/license",
+  "pub_key": "MCowBQYDK2VwAyEArYdST5lE8kE4b9m1tVx1hP6y2rT3uUuI0oQ2wZr9kqA=",
+  "report_template_json": {
+    "event": "{event}",
+    "app": "{app_name}",
+    "version": "{app_version}",
+    "machine_id": "{machine_id}",
+    "os": "{os_version}",
+    "reason": "{reason}",
+    "timestamp": "{timestamp_iso8601}"
+  }
+}

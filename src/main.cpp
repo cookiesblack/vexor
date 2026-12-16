@@ -45,7 +45,7 @@
 #endif
 
 static const char *argv0 = "";
-const char *progname = "upx";
+const char *progname = "vexor";
 
 static acc_getopt_t mfx_getopt;
 #define mfx_optarg mfx_getopt.optarg
@@ -1210,7 +1210,7 @@ static noinline void first_options(int argc, char **argv) {
 
 int upx_main(int argc, char *argv[]) may_throw {
     int i;
-    static char default_argv0[] = "upx";
+    static char default_argv0[] = "vexor";
     assert(argc >= 1); // sanity check
     if (!argv[0] || !argv[0][0])
         argv[0] = default_argv0;

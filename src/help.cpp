@@ -98,12 +98,12 @@ void show_header() {
     fg = con_fg(f, FG_GREEN);
     // clang-format off
     con_fprintf(f,
-                "                       Ultimate Packer for eXecutables\n"
+                "                 Vexor executable packer & protector (based on UPX)\n"
                 "                          Copyright (C) 1996 - " UPX_VERSION_YEAR "\n"
 #if defined(UPX_VERSION_GITREV)
-                "UPX git-%6.6s%c"
+                "vexor git-%6.6s%c"
 #else
-                "UPX %-11s"
+                "vexor %-11s"
 #endif
                 " Markus Oberhumer, Laszlo Molnar & John Reiser  %14s\n\n",
 #if defined(UPX_VERSION_GITREV)
@@ -488,11 +488,11 @@ void show_version(bool one_line) {
     const char *v;
 
 #if defined(UPX_VERSION_GIT_DESCRIBE)
-    fprintf(f, "upx %s\n", UPX_VERSION_GIT_DESCRIBE);
+    fprintf(f, "vexor %s\n", UPX_VERSION_GIT_DESCRIBE);
 #elif defined(UPX_VERSION_GITREV)
-    fprintf(f, "upx %s\n", UPX_VERSION_STRING "-git-" UPX_VERSION_GITREV);
+    fprintf(f, "vexor %s\n", UPX_VERSION_STRING "-git-" UPX_VERSION_GITREV);
 #else
-    fprintf(f, "upx %s\n", UPX_VERSION_STRING);
+    fprintf(f, "vexor %s\n", UPX_VERSION_STRING);
 #endif
     if (one_line)
         return;
@@ -564,7 +564,7 @@ void show_version(bool one_line) {
     fprintf(f, "Copyright (C) 2016" "-2023 Viktor Kirilov\n");
 #endif
     // clang-format on
-    fprintf(f, "UPX comes with ABSOLUTELY NO WARRANTY; for details type '%s -L'.\n", progname);
+    fprintf(f, "Vexor comes with ABSOLUTELY NO WARRANTY; for details type '%s -L'.\n", progname);
 }
 
 /*************************************************************************
@@ -578,10 +578,10 @@ void show_sysinfo(const char *options_var) {
     show_header();
 
     if (opt->verbose >= 1) {
-        con_fprintf(f, "UPX version: ");
+        con_fprintf(f, "Vexor version: ");
         fflush(f);
         show_version(true);
-        con_fprintf(f, "UPX version internal: 0x%06x %s\n", UPX_VERSION_HEX, UPX_VERSION_STRING);
+        con_fprintf(f, "Vexor version internal: 0x%06x %s\n", UPX_VERSION_HEX, UPX_VERSION_STRING);
     }
     fflush(stdout);
 
