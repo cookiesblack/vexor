@@ -80,8 +80,7 @@ HDR="${OUT%.bin}_blob.h"
   echo "#ifndef VEXOR_GUARD_AMD64_PE_BLOB_H"
   echo "#define VEXOR_GUARD_AMD64_PE_BLOB_H 1"
   echo "static const unsigned char vexor_guard_amd64_pe_blob[] = {"
-  od -An -v -tu1 "$OUT" | awk '{for(i=1;i<=NF;i++)printf "%s,",$i}' | fold -w72 | sed 's/^/  /'
-  echo ""
+  od -An -v -tu1 "$OUT" | awk '{for(i=1;i<=NF;i++){printf "%s,",$i; if(++n%16==0)printf "\n"}} END{if(n%16)printf "\n"}' | sed 's/^/  /'
   echo "};"
   echo "static const unsigned int vexor_guard_amd64_pe_blob_len = $(stat -c %s "$OUT");"
   echo "#endif"
