@@ -178,4 +178,34 @@ jalan lebih dulu — tanpa mengubah stub dekompresi UPX sama sekali. (Perlu rise
 
 ---
 
+## 9. Riset kelayakan Tahap 1 (PE/x64) — hasil awal
+
+**Temuan kunci (bagus):** UPX **sudah punya dukungan TLS callback** di jalur PE x64
+(`use_tls_callbacks`, fragmen stub `PETLSC` di `p_w64pe_amd64.cpp:141-143`, pemrosesan direktori TLS
+lengkap di `pefile.cpp:1429+`). Host packer juga sudah menulis ulang PE sepenuhnya (section UPX0/1/2,
+entry point, relokasi, TLS). Artinya menambah satu section + memasang TLS callback adalah kemampuan
+yang **sudah dimiliki host** — tidak perlu menyentuh stub assembly.
+
+**Dua arsitektur kandidat:**
+- **Opsi A — injeksi dari host (disarankan, tanpa rebuild stub):** packer Vexor menambah section
+  `.vexg` berisi (a) blob `vexor_guard` posisi-independen dan (b) konfigurasi (hash referensi, public key,
+  tanggal expired, URL report dari CLI). Eksekusi guard dipicu via **TLS callback** (jalan sebelum entry)
+  atau shim entry-point, lalu alur normal UPX (dekompresi → entry asli) berjalan. Stub asm UPX **tidak disentuh**
+  → **menghindari toolchain stub podman**. Cocok dengan keputusan Edwin #4 (terpisah).
+- **Opsi B — ubah stub asm:** integrasi paling rapi tapi butuh toolchain stub UPX (podman) → terhambat di sini.
+
+**Kebutuhan lingkungan untuk EKSEKUSI Tahap 1 (belum ada di sini):**
+1. **Toolchain PE Windows** untuk meng-compile `vexor_guard` jadi blob x64 (mingw-w64 / clang-windows / MSVC).
+   Lingkungan kerja saat ini: ada `clang 18`, **tidak ada** mingw-w64. Guard bisa ditulis C (di-compile ke blob)
+   atau asm PIC yang disematkan sebagai byte.
+2. **Mesin/Wine Windows** untuk menguji biner PE hasil (anti-debug, integrity, HTTP POST) end-to-end.
+   Lingkungan ini Linux; build host jalan, tapi menjalankan .exe butuh Windows/Wine.
+
+**Rekomendasi:** tempuh **Opsi A**. Langkah pertama Tahap 1 yang nyata: definisikan tata letak section `.vexg`
++ struktur konfigurasi, dan prototipe pemicuan guard via TLS callback pada satu .exe uji. Guard diisi fitur
+bertahap: integrity → anti-debug/auto-crash → license(verifikasi Ed25519 pakai public key tertanam) →
+expired → report HTTP POST (WinHTTP).
+
+---
+
 *Dokumen ini akan diperbarui saat tiap tahap berjalan.*
