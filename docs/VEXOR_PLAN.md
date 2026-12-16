@@ -206,6 +206,36 @@ yang **sudah dimiliki host** — tidak perlu menyentuh stub assembly.
 bertahap: integrity → anti-debug/auto-crash → license(verifikasi Ed25519 pakai public key tertanam) →
 expired → report HTTP POST (WinHTTP).
 
+## 10. Status toolchain & mulai `vexor_guard` (Tahap 1)
+
+**Toolchain di lingkungan kerja ini (Linux):**
+- ✅ **mingw-w64** terpasang (`x86_64-w64-mingw32-gcc 13`) → meng-compile ke **PE32+ x86-64** (terbukti: `hello.exe`).
+  Jadi `vexor_guard` dan komponen PE bisa dibangun di sini.
+- ❌ **Wine tidak bisa menjalankan .exe di sandbox ini** (crash "double free/invalid pointer" saat bootstrap;
+  `wine --help` jalan, tapi load PE penuh gagal). **Konsekuensi: uji runtime .exe (anti-debug, integrity nyata,
+  HTTP POST) tidak bisa dilakukan di sini.** Verifikasi di sini hanya statik (compile, struktur PE, pack + inspeksi).
+  **Uji runtime perlu mesin Windows (punya Edwin) atau Wine/CI yang berfungsi.**
+- podman (untuk rebuild stub) belum dipasang — **tidak diperlukan** untuk Opsi A (injeksi dari host). Hanya perlu
+  nanti kalau mengubah magic/stub.
+
+**Fondasi `vexor_guard` yang sudah dibuat (di PR #1, terverifikasi compile):**
+- `src/vexor/vexor_guard.h` — **ABI bersama** host↔guard: struct `VexorGuardConfig` (136 byte) berisi flags per-stage,
+  region integrity (rva/size/CRC-32 + ruang SHA-256), URL report (rva/len), public key Ed25519 lisensi, `expiry_unix`.
+- `src/vexor/vexor_crc32.c` — CRC-32 portabel & freestanding (host & guard pakai yang sama; uji benar `0xCBF43926`).
+- `src/vexor/guard_amd64_pe.c` — skeleton guard PE x64 (freestanding, no-CRT): stage 1 integrity **jalan** (CRC region
+  vs nilai tertanam), crash primitive jalan; report/anti-debug/license/expiry = fungsi ber-TODO per tahap.
+- `src/vexor/build-guard-probe.sh` — membuktikan ulang: guard → objek COFF/PE x64 via mingw, header valid di host.
+
+**Desain integrasi packer (langkah berikutnya, Opsi A):**
+1. Saat packing PE x64, host Vexor menambah section **`.vexg`** berisi `VexorGuardConfig` + blob `vexor_guard` + string URL.
+2. Host menghitung `region_crc32` (pakai `vexor_crc32` yang sama) atas region kode yang dilindungi, lalu menuliskannya ke config.
+3. Eksekusi guard dipicu via **TLS callback** (UPX sudah dukung; `p_w64pe_amd64.cpp` fragmen `PETLSC`) agar jalan sebelum entry,
+   lalu alur normal UPX (dekompresi → entry asli) berjalan. Stub asm UPX tidak disentuh.
+4. Guard diisi fitur bertahap: integrity → report → anti-debug/crash → license (Ed25519) → expiry.
+
+> Catatan penting: karena uji runtime .exe tak bisa di sini, kode keamanan runtime akan **dikirim sebagai PR untuk diuji
+> Edwin di Windows** sebelum dianggap selesai — bukan diklaim jalan tanpa bukti runtime.
+
 ---
 
 *Dokumen ini akan diperbarui saat tiap tahap berjalan.*
