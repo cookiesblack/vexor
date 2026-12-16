@@ -17,16 +17,11 @@
  */
 #include "vexor_guard.h"
 
-/* Terminate hard. Kept tiny and dependency-free; the packer may later route this
-   through a proper Win32 TerminateProcess resolved via the PEB. */
+/* Terminate. Prefer a clean ExitProcess (resolved via the PEB in
+   guard_winapi_amd64.c); vexor_terminate falls back to a hard trap. */
 static void vexor_guard_crash(void) {
-    for (;;) {
-#if defined(__GNUC__)
-        __builtin_trap(); /* emits ud2 / int3-style trap on x86-64 */
-#else
-        *(volatile int *) 0 = 0;
-#endif
-    }
+    vexor_terminate();
+    for (;;) { __builtin_trap(); }
 }
 
 /* stage 2 -- debugger detection. Returns non-zero if a debugger is present.
@@ -47,12 +42,6 @@ static int vexor_guard_debugger_present(void) {
    (resolved via PEB) and, for the online variant, cross-check an HTTP Date. */
 static int vexor_guard_expired(const VexorGuardConfig *cfg, int64_t now_unix) {
     return cfg->expiry_unix != 0 && now_unix > cfg->expiry_unix;
-}
-
-/* Current time source. TODO: resolve GetSystemTimeAsFileTime via the PEB and
-   convert to unix seconds. Returns 0 for now (never expires until wired). */
-static int64_t vexor_guard_now_unix(void) {
-    return 0;
 }
 
 /* stage 1b -- report an integrity failure. TODO: POST to the URL stored at
@@ -87,6 +76,7 @@ void vexor_guard_run(const uint8_t *image_base, const VexorGuardConfig *cfg) {
         if (!vexor_guard_integrity_ok(image_base, cfg)) {
             if (cfg->flags & VEXOR_FLAG_REPORT)
                 vexor_guard_report_failure(image_base, cfg);
+            vexor_show_message(image_base, cfg, cfg->tamper_rva, cfg->tamper_len, 1);
             if (cfg->flags & VEXOR_FLAG_CRASH_ONFAIL)
                 vexor_guard_crash();
         }
@@ -94,19 +84,23 @@ void vexor_guard_run(const uint8_t *image_base, const VexorGuardConfig *cfg) {
 
     if (cfg->flags & VEXOR_FLAG_ANTIDEBUG) {
         if (vexor_guard_debugger_present()) {
+            vexor_show_message(image_base, cfg, cfg->debugger_rva, cfg->debugger_len, 1);
             if (cfg->flags & VEXOR_FLAG_CRASH_ONFAIL)
                 vexor_guard_crash();
         }
     }
 
     if (cfg->flags & VEXOR_FLAG_EXPIRY) {
-        if (vexor_guard_expired(cfg, vexor_guard_now_unix())) {
+        if (vexor_guard_expired(cfg, vexor_now_unix())) {
+            vexor_show_message(image_base, cfg, cfg->expired_rva, cfg->expired_len, 1);
             if (cfg->flags & VEXOR_FLAG_CRASH_ONFAIL)
                 vexor_guard_crash();
         }
     }
 
-    /* stage 3 (license, Ed25519 verify with cfg->license_pubkey) is added next;
-       its implementation depends on the chosen architecture (see VEXOR_PLAN §11). */
+    /* All checks passed: greet (if configured) and let the real program run.
+       stage 3 (license: Ed25519 offline with cfg->license_pubkey and/or the
+       online cfg->license_url) is added in a later stage. */
+    vexor_show_message(image_base, cfg, cfg->welcome_rva, cfg->welcome_len, 0);
     (void) image_base;
 }

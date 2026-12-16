@@ -28,9 +28,10 @@ trap 'rm -rf "$TMP"' EXIT
 
 echo "[1/4] compile"
 # NB: 00_entry must link first so vexor_guard_entry lands at section offset 0.
-$CC $CFLAGS guard_entry_amd64.S -o "$TMP/00_entry.o"
-$CC $CFLAGS guard_amd64_pe.c    -o "$TMP/10_guard.o"
-$CC $CFLAGS vexor_crc32.c       -o "$TMP/20_crc.o"
+$CC $CFLAGS guard_entry_amd64.S  -o "$TMP/00_entry.o"
+$CC $CFLAGS guard_amd64_pe.c     -o "$TMP/10_guard.o"
+$CC $CFLAGS guard_winapi_amd64.c -o "$TMP/15_winapi.o"
+$CC $CFLAGS vexor_crc32.c        -o "$TMP/20_crc.o"
 
 echo "[2/4] reject absolute relocations (blob must be position-independent)"
 bad=0
@@ -58,7 +59,7 @@ SECTIONS {
 EOF
 # 00_entry.o first => vexor_guard_entry at VMA/offset 0.
 $LD --image-base 0 -o "$TMP/blob.pe" -T "$TMP/flat.ld" \
-    "$TMP/00_entry.o" "$TMP/10_guard.o" "$TMP/20_crc.o"
+    "$TMP/00_entry.o" "$TMP/10_guard.o" "$TMP/15_winapi.o" "$TMP/20_crc.o"
 
 echo "[4/4] extract raw bytes + verify entry at offset 0"
 $OBJCOPY -O binary -j .text "$TMP/blob.pe" "$OUT"

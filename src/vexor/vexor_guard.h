@@ -13,7 +13,12 @@
 
 /* "VEXG" read as little-endian uint32 */
 #define VEXOR_GUARD_MAGIC       0x47584556
-#define VEXOR_GUARD_ABI_VERSION 1
+#define VEXOR_GUARD_ABI_VERSION 2
+
+/* message_mode: how the guard shows welcome/failure messages. */
+#define VEXOR_MSG_NONE       0
+#define VEXOR_MSG_MESSAGEBOX 1   /* MessageBoxA (GUI), APIs resolved via PEB   */
+#define VEXOR_MSG_CONSOLE    2   /* WriteFile to stdout handle                 */
 
 /* Protection-stage flags (set by the packer from CLI flags). Plain integers so
    this header is usable from the asm entry too (no 'u' suffix). */
@@ -33,8 +38,9 @@
    AddressOfEntryPoint is set to the section RVA), finds the config at
    section_base + VEXOR_GUARD_CFG_OFFSET (position-independent), runs its checks,
    then jumps to image_base + original_oep_rva (the real, saved entry point).
-   The code reserve is generous; the actual guard blob is only a few hundred bytes. */
-#define VEXOR_GUARD_CFG_OFFSET 0x600
+   The code reserve leaves room for the report (WinHTTP) and license (Ed25519)
+   stages to grow the blob without disturbing the config/string layout. */
+#define VEXOR_GUARD_CFG_OFFSET 0x2000
 
 /* Byte offset of original_oep_rva inside VexorGuardConfig, needed by the asm
    entry (which can't use offsetof). A C static_assert keeps them in sync. */
@@ -69,7 +75,25 @@ typedef struct {
     /* --- stage 4: expiry --------------------------------------------------- */
     int64_t  expiry_unix;       /*  0 = no expiry; else reject if now > this   */
 
-    uint32_t reserved[8];       /*  zero; room to append without breaking ABI  */
+    /* --- ABI v2: custom messages + online license + report template -------- */
+    /* All *_rva point into the .vexg section (image RVAs); *_len excludes the
+       trailing NUL the injector always writes. 0/0 means "unset". Strings are
+       data in the section, read as image_base + rva, so they need no relocs. */
+    uint32_t message_mode;      /*  VEXOR_MSG_* (how to show the messages)     */
+    uint32_t welcome_rva;       /*  shown once at successful start             */
+    uint32_t welcome_len;
+    uint32_t tamper_rva;        /*  shown on integrity failure                 */
+    uint32_t tamper_len;
+    uint32_t debugger_rva;      /*  shown on debugger detection                */
+    uint32_t debugger_len;
+    uint32_t expired_rva;       /*  shown when past expiry                     */
+    uint32_t expired_len;
+    uint32_t license_url_rva;   /*  online license-check endpoint (0 = none)   */
+    uint32_t license_url_len;
+    uint32_t report_tpl_rva;    /*  JSON payload template for the report       */
+    uint32_t report_tpl_len;
+
+    uint32_t reserved[4];       /*  zero; room to append without breaking ABI  */
 } VexorGuardConfig;
 
 /* Portable CRC-32 (IEEE 802.3, reflected, poly 0xEDB88320). Shared by the
@@ -79,6 +103,14 @@ typedef struct {
 extern "C" {
 #endif
 uint32_t vexor_crc32(const void *data, uint32_t len);
+
+/* Runtime helpers implemented in guard_winapi_amd64.c (freestanding, no imports;
+   Win32 APIs are resolved at run time by walking the PEB loader list and hashing
+   export names, so the guard stays a flat, relocation-free blob). */
+int64_t vexor_now_unix(void);                         /* 0 if time unavailable   */
+void vexor_show_message(const uint8_t *image_base, const VexorGuardConfig *cfg,
+                        uint32_t rva, uint32_t len, int is_error);
+void vexor_terminate(void);                           /* clean exit, else trap   */
 #ifdef __cplusplus
 }
 #endif
