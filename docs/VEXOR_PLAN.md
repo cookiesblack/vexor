@@ -1,0 +1,180 @@
+# Vexor — Rencana Rebranding & Fitur Proteksi
+
+> Dokumen perencanaan. Vexor adalah fork dari **UPX** (the Ultimate Packer for eXecutables, GPLv2).
+> Tujuan: (1) rebrand dari "UPX" ke "Vexor" seperlunya, dan (2) menambah lapisan proteksi
+> software (integrity check, lapor ke URL, license check, expired lock, anti-debug + auto-crash).
+> Dikerjakan **bertahap per platform**: **PE/x64 (Windows) lebih dulu**, lalu ELF Linux x64, lalu Mach-O arm64 (macOS).
+
+Status dibuat: 2026-12-16 · Basis: UPX 5.9.0 (`src/version.h`).
+
+---
+
+## 1. Ringkasan arsitektur fork (hasil readiness check)
+
+- **Bahasa:** C++ (host packer, di `src/`). Stub runtime: assembly tangan + sebagian C (di `src/stub/src/`).
+- **Build system:** CMake (`CMakeLists.txt`) dengan wrapper `Makefile`; dependensi di-vendor sebagai git submodule
+  (`vendor/ucl`, `zlib`, `zstd`, `lzma-sdk`, `bzip2`, `doctest`, dll — semua dari org `upx` di GitHub).
+- **Status build di lingkungan ini:** ✅ `cmake` + `g++ 13` → menghasilkan binary `upx` (~5 MB).
+  Uji round-trip: `upx -o packed /bin/ls` → file terkompres **jalan normal**. Jadi fitur **compress sudah ada dan berfungsi**.
+- **Cara kerja ringkas:** host packer membaca file target → memilih "packer" per format
+  (mis. `p_w64pe_amd64.cpp` untuk PE x64, `p_lx_elf.cpp` untuk ELF, `p_mach.cpp` untuk Mach-O) →
+  mengompres isi → menempelkan **stub runtime** kecil. Saat program dijalankan, stub yang pertama berjalan:
+  ia mendekompres payload ke memori lalu melompat ke entry point asli.
+
+### 1.1 Titik penting: di mana fitur baru harus "hidup"
+
+Semua fitur proteksi (integrity, lapor URL, license, expired, anti-debug, auto-crash) harus berjalan **saat runtime**,
+artinya ada di **stub**, bukan di host packer. Di sinilah letak kendala terbesar:
+
+- Stub PE x64 = `src/stub/src/amd64-win64.pe.S` (±633 baris assembly tangan) → dikompilasi jadi blob
+  `src/stub/amd64-win64.pe.h` (header `created from amd64-win64.pe.bin, 60761 bytes`).
+- **Blob `.h` stub di-commit sudah jadi.** Build CMake biasa **tidak** meng-assemble ulang stub; ia hanya
+  menempelkan blob yang sudah ada.
+- Meng-assemble ulang stub butuh **toolchain stub khusus UPX** (versi assembler/cross-compiler yang dipatok),
+  lewat image podman di `misc/podman/rebuild-stubs/`. Toolchain ini **tidak tersedia** di lingkungan kerja ini
+  dan tidak bisa diasumsikan ada.
+
+> **Konsekuensi arsitektur (keputusan kunci — lihat §6):** menaruh HTTP POST, cek lisensi, anti-debug, dll.
+> *ke dalam* stub dekompresi assembly itu sangat sulit dan rapuh. Rencana ini mengusulkan **lapisan proteksi terpisah**
+> yang ditulis dalam **C** dan di-assemble terpisah, bukan menambal stub dekompresi inti.
+
+---
+
+## 2. Kewajiban lisensi GPL (WAJIB tetap, tidak boleh dihapus)
+
+UPX adalah GPLv2 (`COPYING`) + tambahan izin khusus (`LICENSE`). Rebranding diizinkan, tetapi **copyright asli
+dan teks lisensi harus tetap**. Yang **tidak boleh** diubah/dihapus:
+
+1. **Header lisensi di setiap file sumber** (±2.573 baris): "This file is part of the UPX executable compressor",
+   "Copyright (C) … Markus Oberhumer, Laszlo Molnar & John Reiser", blok GPL. Boleh **ditambah** baris copyright
+   Vexor/Edwin, tidak boleh menghapus yang lama.
+2. **`COPYING` dan `LICENSE`** tetap apa adanya.
+3. **Baris kredit penulis** di banner & string identifikasi: "Copyright (C) 1996-YYYY … the UPX Team. All Rights Reserved."
+4. Komentar di `src/packer.cpp` menandai: `// IMPORTANT: we do NOT change "http://upx.sf.net"` pada string identifikasi.
+5. Kewajiban GPL lain: distribusi biner Vexor harus menyertakan/menawarkan source code (termasuk modifikasi Edwin),
+   karena Vexor turunan GPLv2.
+
+> Catatan: ini bukan nasihat hukum. Rencana memisahkan dengan jelas mana "wajib tetap" vs "boleh diganti".
+
+---
+
+## 3. Inventaris rename "upx/UPX" → "vexor/Vexor"
+
+Skala: **±9.900 kemunculan di 522 file** (case-insensitive). Tidak semua harus/boleh diganti.
+Dibagi 3 kelompok:
+
+### 3.A. Branding (boleh & sebaiknya diganti) — TAHAP 0
+Terlihat oleh pengguna; aman diubah; reversible; tidak memengaruhi format file.
+
+| Lokasi | Isi sekarang | Rencana |
+|---|---|---|
+| `src/main.cpp:48` & `:1213` | `progname = "upx"`, `default_argv0 = "upx"` | → `"vexor"` (nama program di usage & pesan error) |
+| `src/help.cpp:~100` | Banner "Ultimate Packer for eXecutables" + label "UPX"/"UPX git-…" | Ganti tagline & label produk jadi Vexor; **pertahankan** baris "Copyright … Oberhumer, Molnar & Reiser" |
+| `src/help.cpp:493,495,584` | `"upx %s\n"` (output `--version`), "UPX version internal" | → label "vexor" |
+| `src/help.cpp:567` | "UPX comes with ABSOLUTELY NO WARRANTY…" | boleh "Vexor …" (teks warranty GPL tetap maknanya) |
+| `README`, `README.SRC`, `NEWS`, man page `doc/` | ASCII-art "UPX" + teks | Rebrand teks pengguna; sisakan atribusi upstream |
+
+### 3.B. Struktural / format (BISA diganti, tapi berdampak kompatibilitas — butuh keputusan Edwin)
+Mengubah ini mengubah **format file hasil** dan/atau deteksi "sudah dipack".
+
+| Item | Lokasi | Dampak bila diganti |
+|---|---|---|
+| **Magic header** `UPX_MAGIC_LE32 0x21585055` ("UPX!") | `src/conf.h:553-554` | Penanda header pack. Ganti → "VEX!" membuat file Vexor **tidak dikenali** sebagai UPX & sebaliknya (bisa jadi **diinginkan** untuk proteksi). Risiko: alat unpack UPX pihak-ketiga tak akan mengenali; perlu konsistensi di pembaca header. |
+| **Nama section PE** `UPX0/UPX1/UPX2` | `src/pefile.cpp:2842-2851` | Terlihat di binary hasil. Deteksi "sudah dipack" pakai `memcmp(name,"UPX",3)` (`pefile.cpp:2303,3429`). Ganti → harus update deteksi juga. |
+| **String identifikasi tertanam** "This file is packed with the UPX executable packer http://upx.sf.net" | `src/packer.cpp:722-733` | Terlihat via `strings` di binary hasil. Bagian branding boleh jadi "Vexor"; **baris copyright & url upx.sf.net wajib tetap** (lihat §2). |
+
+### 3.C. Internal / simbol (SEBAIKNYA dibiarkan "UPX")
+Tidak terlihat pengguna; mengganti = churn besar + risiko tinggi, tanpa manfaat.
+
+- Macro/enum: `UPX_VERSION_*`, `UPX_F_*` (format id), `UPX_E_*` (error code), `UPX_MAGIC2_LE32`.
+- Label section loader/linker: `UPX1HEAD`, `IDENTSTR` (terikat ke label di sumber assembly stub).
+- Nama file stub & simbol: `amd64-win64.pe.*`, `*upxmain*`, dll.
+- → **Rekomendasi:** biarkan. Rebrand simbol internal tidak memberi nilai bagi pengguna Edwin.
+
+---
+
+## 4. Fitur proteksi yang diinginkan & titik injeksi
+
+Compress (#1) sudah ada. Fitur #2–#6 adalah lapisan proteksi runtime. Semua di **stub** (lihat §1.1 & §6).
+
+| # | Fitur | Inti teknis | Pertimbangan |
+|---|---|---|---|
+| 2 | **Integrity check** | Saat runtime, hitung hash (mis. CRC32/SHA-256) atas image yang sudah didekompres / section kode, bandingkan dengan nilai yang disematkan host packer saat packing. | Harus jalan sebelum lompat ke entry asli. Perlu area di header pack untuk menyimpan hash referensi. |
+| 3 | **Lapor integrity-failed ke URL (HTTP POST)** | Jika hash gagal, kirim POST ke endpoint konfigurasi (mis. hostname, port, path, payload: id lisensi + info host). | Butuh stack jaringan OS: di Windows pakai `WinHTTP`/`WinINet`; perlu resolusi DNS; harus tahan gagal-jaringan (timeout). Privasi/legal: hanya kirim data yang Edwin tetapkan. |
+| 4 | **License check** | Validasi lisensi sebelum program jalan. Offline (tanda tangan/kunci tertanam) atau online (verifikasi ke server). | Format lisensi perlu diputuskan (lihat §7). Offline = lebih tahan tanpa internet; online = lebih mudah dicabut. Disarankan tanda tangan kriptografis (mis. Ed25519) agar tak mudah dipalsu. |
+| 5 | **Expired lock** | Tolak jalan bila lewat tanggal/masa berlaku (dari lisensi). | Sumber waktu? Jam lokal mudah dimundurkan; bisa dilengkapi cek waktu online (NTP/HTTP Date). |
+| 6 | **Auto-crash saat integrity gagal + deteksi debugger** | Bila integrity gagal atau debugger terdeteksi → hentikan/crash terkontrol. Windows: `IsDebuggerPresent`, `CheckRemoteDebuggerPresent`, cek `PEB.BeingDebugged`, timing checks. | Anti-debug adalah "perlombaan" — menaikkan bar, bukan jaminan. Harus hati-hati agar tidak menimbulkan false-positive pada antivirus (packer + anti-debug + HTTP POST sering ditandai AV/EDR). |
+
+### 4.1 Di mana kode fitur disisipkan
+- **Host packer** (`p_w64pe_amd64.cpp` dkk.): menyematkan konfigurasi (endpoint URL, public key lisensi, hash referensi,
+  tanggal expired) ke dalam area data stub saat packing. Ini bagian C++ "mudah".
+- **Stub runtime**: menjalankan logika proteksi saat program start. Ini bagian sulit (lihat §6).
+
+---
+
+## 5. Kendala utama (harap Edwin tahu di awal)
+
+1. **Rebuild stub butuh toolchain khusus** (podman image UPX). Belum tersedia di lingkungan ini. **Ini penghambat #1**
+   untuk fitur #2–#6 di tahap mana pun. Opsi: (a) siapkan toolchain stub UPX, atau (b) pakai arsitektur lapisan-C terpisah
+   yang bisa di-assemble dengan toolchain umum (lihat §6).
+2. **Deteksi Antivirus/EDR.** Executable packer + anti-debug + "call home" (HTTP POST) adalah pola yang sangat mirip malware.
+   Binary Vexor-protected kemungkinan besar akan ditandai AV. Perlu strategi (signing sertifikat, whitelist, dokumentasi).
+3. **Anti-debug & integrity bukan jaminan**, hanya menaikkan usaha penyerang. Ekspektasi harus realistis.
+4. **Legal/privasi HTTP POST.** Hanya kirim data yang Edwin putuskan; hindari kirim data pengguna tanpa dasar.
+
+---
+
+## 6. Keputusan arsitektur fitur (usulan)
+
+**Jangan menambal stub dekompresi assembly** (`amd64-win64.pe.S`) untuk HTTP/lisensi/anti-debug — terlalu rapuh.
+Usulan: **lapisan proteksi terpisah dalam C**, dipanggil stub sebelum menyerahkan kontrol ke entry asli:
+
+- Tulis modul proteksi (`vexor_guard`) dalam C → di-assemble jadi blob kecil terpisah (toolchain umum, mis. MinGW/clang untuk PE).
+- Host packer menyematkan: konfigurasi + blob guard + payload terkompres.
+- Urutan runtime: dekompresi (stub inti) → `vexor_guard` (integrity → anti-debug → license → expired → bila gagal: report + crash) → entry asli.
+- Keuntungan: logika kompleks dalam C (mudah dipelihara), tidak menyentuh stub inti UPX yang perlu toolchain langka.
+
+Alternatif lebih sederhana untuk **MVP**: implementasi via **TLS callback / modifikasi entry** pada PE agar `vexor_guard`
+jalan lebih dulu — tanpa mengubah stub dekompresi UPX sama sekali. (Perlu riset kelayakan tahap awal.)
+
+---
+
+## 7. Roadmap bertahap
+
+### Tahap 0 — Rebranding aman (siap dikerjakan sekarang, menunggu persetujuan)
+- Ganti item **§3.A** (branding murni, reversible, tanpa dampak format).
+- **Tidak** menyentuh §3.B (butuh keputusan) & §3.C (dibiarkan).
+- Keluaran: `vexor --version` & help menampilkan merek Vexor; atribusi upstream tetap.
+
+### Tahap 1 — PE/x64 (Windows), fitur proteksi (prioritas Edwin)
+1. Riset kelayakan: cara `vexor_guard` berjalan sebelum entry asli (lapisan-C vs TLS callback) + ketersediaan toolchain stub.
+2. Infrastruktur konfigurasi di host packer PE x64 (`p_w64pe_amd64.cpp`): slot untuk hash referensi, URL, public key, tanggal.
+3. Fitur #2 Integrity check (hash image + verifikasi runtime).
+4. Fitur #6 Anti-debug + auto-crash (Windows API).
+5. Fitur #4 License check + #5 Expired lock.
+6. Fitur #3 Report ke URL via HTTP POST (WinHTTP).
+7. Uji: pack biner contoh, verifikasi tiap fitur, cek dampak AV.
+
+### Tahap 2 — ELF Linux x64
+- Port `vexor_guard` ke ELF (`p_lx_elf.cpp`): integrity, anti-debug (`ptrace`), license, expired, report (libcurl/socket).
+
+### Tahap 3 — Mach-O arm64 (macOS)
+- Port ke `p_mach.cpp`: anti-debug (`sysctl`/`ptrace(PT_DENY_ATTACH)`), code signing macOS jadi pertimbangan besar.
+
+---
+
+## 8. Pertanyaan / keputusan yang perlu Edwin putuskan
+
+1. **Nama & merek:** "Vexor" (kapital V) untuk teks pengguna, dan nama binary `vexor` (huruf kecil)? Ada tagline pengganti "Ultimate Packer for eXecutables"?
+2. **Magic header (§3.B):** ganti "UPX!" → penanda Vexor (memutus kompatibilitas dengan UPX — biasanya **diinginkan** untuk proteksi), atau biarkan "UPX!"?
+3. **Nama section PE (§3.B):** ganti `UPX0/1/2` → mis. `VEX0/1/2`, atau biarkan?
+4. **String identifikasi tertanam (§3.B):** ganti bagian branding ke "Vexor" (copyright upstream & url tetap), atau biarkan apa adanya?
+5. **License check (§4 #4):** offline (kunci tertanam) atau online (verifikasi server)? Format lisensi yang diinginkan?
+6. **Endpoint report (§4 #3):** URL/host tujuan HTTP POST? Data apa saja yang boleh dikirim?
+7. **Expired lock (§5):** sumber waktu — jam lokal saja, atau cek waktu online?
+8. **Toolchain stub:** apakah Edwin bisa menyiapkan toolchain stub UPX (podman), atau kita tempuh arsitektur lapisan-C terpisah (§6)?
+9. **Distribusi:** binary Vexor untuk internal PT Adhigana / dijual? (memengaruhi strategi AV & signing sertifikat).
+
+---
+
+*Dokumen ini akan diperbarui saat tiap tahap berjalan.*
