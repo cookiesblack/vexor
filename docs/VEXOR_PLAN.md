@@ -236,6 +236,35 @@ expired → report HTTP POST (WinHTTP).
 > Catatan penting: karena uji runtime .exe tak bisa di sini, kode keamanan runtime akan **dikirim sebagai PR untuk diuji
 > Edwin di Windows** sebelum dianggap selesai — bukan diklaim jalan tanpa bukti runtime.
 
+## 11. Keputusan arsitektur integrasi (perlu dipilih Edwin)
+
+Setelah membaca packer PE: output UPX terkunci **3 section** (UPX0/UPX1/UPX2 atau .rsrc) dengan RVA, tabel direktori,
+dan relokasi yang dihitung tangan. Dukungan TLS callback yang ada di stub (`PETLSC`) adalah untuk **mempertahankan TLS
+callback milik program asli**, bukan mekanisme menambah callback baru. Ada dua jalur:
+
+**Opsi A1 — injeksi di tempat (menambah section `.vexg` + TLS directory baru ke output UPX).**
+- Hasil: satu .exe, proteksi menyatu di dalam binary ter-pack.
+- Risiko: bedah dalam di `pefile.cpp` (jumlah section, ukuran header, tabel direktori, relokasi, asumsi RVA di loader asm).
+  Guard harus freestanding tanpa import table → resolve WinHTTP/anti-debug via PEB-walking (pola "shellcode", paling
+  sulit, paling sering ditandai AV). **Tidak bisa diuji runtime di lingkungan ini**, jadi rawan bug halus (RVA/reloc).
+
+**Opsi A2 — wrapper loader (REKOMENDASI saya).**
+- `vexor_guard` dibangun mingw sebagai **PE normal** (punya import table → bisa pakai WinHTTP, kernel32, crypto dengan wajar).
+  Payload = exe asli yang sudah di-UPX-compress, ditanam sebagai section/resource di dalam loader. Loader jalankan guard
+  (integrity → report → anti-debug → license → expiry), lalu jalankan payload.
+- Hasil: **tetap satu .exe** mandiri (dari sudut Edwin tidak berbeda), tapi jauh lebih kokoh dan **bisa Edwin uji normal
+  di Windows**. Tidak menyentuh internal packer UPX/stub asm. License (Ed25519) & report (HTTP POST) jadi mudah & benar.
+- Trade-off: ukuran sedikit lebih besar; struktur dua lapis (loader + payload) — umum untuk protector komersial.
+
+Fondasi `vexor_guard` yang sudah dibuat (ABI, CRC-32, integrity, anti-debug PEB, expiry) **dipakai di kedua opsi**.
+Rekomendasi: **Opsi A2** — kokoh, bisa diuji, dan tetap satu file. Menunggu pilihan Edwin sebelum membangun lapis integrasi.
+
+### Status guard saat ini (PR #1, terverifikasi compile via mingw)
+- ✅ integrity (CRC-32 region vs nilai tertanam) + crash primitive
+- ✅ anti-debug: baca `PEB.BeingDebugged` (inline asm `gs:[0x60]+2`, tanpa import)
+- ✅ expiry: pembandingan `now > expiry_unix` (sumber waktu masih TODO, butuh API)
+- ⏳ report HTTP POST (WinHTTP) & license Ed25519 — implementasinya tergantung Opsi A1/A2 (import vs PEB-walk)
+
 ---
 
 *Dokumen ini akan diperbarui saat tiap tahap berjalan.*

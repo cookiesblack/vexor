@@ -30,11 +30,29 @@ static void vexor_guard_crash(void) {
 }
 
 /* stage 2 -- debugger detection. Returns non-zero if a debugger is present.
-   TODO: read PEB.BeingDebugged (gs:[0x60] -> +0x02) and call
-   CheckRemoteDebuggerPresent / NtQueryInformationProcess, resolved via the PEB
-   loader list (the guard has no import table of its own). */
+   Reads PEB.BeingDebugged directly (x64: TEB at gs, PEB pointer at gs:[0x60],
+   BeingDebugged at PEB+0x02) with inline asm, so it needs no imports and works
+   in a freestanding blob. TODO (hardening): also CheckRemoteDebuggerPresent and
+   NtQueryInformationProcess(ProcessDebugPort), resolved via the PEB loader list. */
 static int vexor_guard_debugger_present(void) {
-    return 0; /* stub: never reports a debugger yet */
+    unsigned long long peb = 0;
+    __asm__ volatile("movq %%gs:0x60, %0" : "=r"(peb));
+    if (!peb)
+        return 0;
+    return *(volatile unsigned char *) (peb + 0x02) != 0;
+}
+
+/* stage 4 -- expiry. now_unix is the current time (seconds since 1970) the
+   caller supplies. TODO: obtain it in-guard via GetSystemTimeAsFileTime
+   (resolved via PEB) and, for the online variant, cross-check an HTTP Date. */
+static int vexor_guard_expired(const VexorGuardConfig *cfg, int64_t now_unix) {
+    return cfg->expiry_unix != 0 && now_unix > cfg->expiry_unix;
+}
+
+/* Current time source. TODO: resolve GetSystemTimeAsFileTime via the PEB and
+   convert to unix seconds. Returns 0 for now (never expires until wired). */
+static int64_t vexor_guard_now_unix(void) {
+    return 0;
 }
 
 /* stage 1b -- report an integrity failure. TODO: POST to the URL stored at
@@ -81,6 +99,14 @@ void vexor_guard_run(const uint8_t *image_base, const VexorGuardConfig *cfg) {
         }
     }
 
-    /* stage 3 (license) and stage 4 (expiry) are added next; see TODOs above. */
+    if (cfg->flags & VEXOR_FLAG_EXPIRY) {
+        if (vexor_guard_expired(cfg, vexor_guard_now_unix())) {
+            if (cfg->flags & VEXOR_FLAG_CRASH_ONFAIL)
+                vexor_guard_crash();
+        }
+    }
+
+    /* stage 3 (license, Ed25519 verify with cfg->license_pubkey) is added next;
+       its implementation depends on the chosen architecture (see VEXOR_PLAN §11). */
     (void) image_base;
 }
