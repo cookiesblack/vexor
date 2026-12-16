@@ -79,7 +79,7 @@ Mengubah ini mengubah **format file hasil** dan/atau deteksi "sudah dipack".
 
 | Item | Lokasi | Dampak bila diganti |
 |---|---|---|
-| **Magic header** `UPX_MAGIC_LE32 0x21585055` ("UPX!") | `src/conf.h:553-554` | Penanda header pack. Ganti → "VEX!" membuat file Vexor **tidak dikenali** sebagai UPX & sebaliknya (bisa jadi **diinginkan** untuk proteksi). Risiko: alat unpack UPX pihak-ketiga tak akan mengenali; perlu konsistensi di pembaca header. |
+| **Magic header** `UPX_MAGIC_LE32 0x21585055` ("UPX!") | `src/conf.h:553` | **Keputusan Edwin: ganti (kompatibilitas memang diputus).** TEMUAN PENTING: magic ini **tertanam di stub** (`src/stub/src/include/header.S`, byte `85,80,88,33`), dan host **mencari** pola itu di dalam loader (`find_le32(..., UPX_MAGIC_LE32)` di `packer.cpp:532,588` & `packhead.cpp:193`). Juga dipakai sebagai `l_info.l_magic` yang **dicek stub saat runtime** (ELF/Mach-O). → Mengubah `UPX_MAGIC_LE32` saja **akan merusak packing di semua platform** karena blob stub masih berisi "UPX!" lama. **Perubahan magic WAJIB disertai rebuild stub** (butuh toolchain stub UPX). Jadi digeser ke tahap yang menyentuh stub, bukan Tahap 0. |
 | **Nama section PE** `UPX0/UPX1/UPX2` | `src/pefile.cpp:2842-2851` | Terlihat di binary hasil. Deteksi "sudah dipack" pakai `memcmp(name,"UPX",3)` (`pefile.cpp:2303,3429`). Ganti → harus update deteksi juga. |
 | **String identifikasi tertanam** "This file is packed with the UPX executable packer http://upx.sf.net" | `src/packer.cpp:722-733` | Terlihat via `strings` di binary hasil. Bagian branding boleh jadi "Vexor"; **baris copyright & url upx.sf.net wajib tetap** (lihat §2). |
 
@@ -141,10 +141,11 @@ jalan lebih dulu — tanpa mengubah stub dekompresi UPX sama sekali. (Perlu rise
 
 ## 7. Roadmap bertahap
 
-### Tahap 0 — Rebranding aman (siap dikerjakan sekarang, menunggu persetujuan)
-- Ganti item **§3.A** (branding murni, reversible, tanpa dampak format).
-- **Tidak** menyentuh §3.B (butuh keputusan) & §3.C (dibiarkan).
-- Keluaran: `vexor --version` & help menampilkan merek Vexor; atribusi upstream tetap.
+### Tahap 0 — Rebranding aman (SUDAH DIKERJAKAN di PR #1)
+- ✅ Ganti item **§3.A** branding CLI: `progname`/`default_argv0` → "vexor"; banner & tagline → "Vexor executable packer & protector (based on UPX)"; output `--version`/`-V` → "vexor"; "UPX version internal" & warranty line → "Vexor". **Semua baris copyright/atribusi (Oberhumer, Molnar & Reiser) dipertahankan.**
+- ✅ Diverifikasi: build bersih; `vexor --version` tampil "vexor"; usage tampil "vexor"; pack + jalankan + `-t` + `-d` semua OK (magic belum diubah jadi round-trip utuh).
+- ⏸️ **Magic belum diganti** — ternyata tertanam di stub (lihat §3.B), jadi ikut tahap rebuild stub, bukan di sini.
+- ⏳ Belum: `README`/`NEWS`/man page, string identifikasi tertanam (§3.B), nama section PE (§3.B) — menyusul.
 
 ### Tahap 1 — PE/x64 (Windows), fitur proteksi (prioritas Edwin)
 1. Riset kelayakan: cara `vexor_guard` berjalan sebelum entry asli (lapisan-C vs TLS callback) + ketersediaan toolchain stub.
