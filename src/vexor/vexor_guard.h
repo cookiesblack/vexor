@@ -11,30 +11,46 @@
 #ifndef VEXOR_GUARD_H
 #define VEXOR_GUARD_H 1
 
+/* "VEXG" read as little-endian uint32 */
+#define VEXOR_GUARD_MAGIC       0x47584556
+#define VEXOR_GUARD_ABI_VERSION 1
+
+/* Protection-stage flags (set by the packer from CLI flags). Plain integers so
+   this header is usable from the asm entry too (no 'u' suffix). */
+#define VEXOR_FLAG_INTEGRITY    0x01 /* stage 1: verify code region hash       */
+#define VEXOR_FLAG_REPORT       0x02 /* stage 1b: HTTP POST on failure          */
+#define VEXOR_FLAG_ANTIDEBUG    0x04 /* stage 2: detect a debugger              */
+#define VEXOR_FLAG_CRASH_ONFAIL 0x08 /* stage 2: terminate on any failure       */
+#define VEXOR_FLAG_LICENSE      0x10 /* stage 3: Ed25519 license check          */
+#define VEXOR_FLAG_EXPIRY       0x20 /* stage 4: reject past expiry_unix        */
+
+/* Injected-section layout (in-place injection, entry-point redirection).
+   The injector lays out the ".vexg" section as:
+       [ guard code blob ]  padded to VEXOR_GUARD_CFG_OFFSET bytes
+       [ VexorGuardConfig ] at offset VEXOR_GUARD_CFG_OFFSET
+       [ report URL bytes ] after the config (config.report_url_rva points to it)
+   The guard's entry sits at offset 0 of the section (so the PE's
+   AddressOfEntryPoint is set to the section RVA), finds the config at
+   section_base + VEXOR_GUARD_CFG_OFFSET (position-independent), runs its checks,
+   then jumps to image_base + original_oep_rva (the real, saved entry point).
+   The code reserve is generous; the actual guard blob is only a few hundred bytes. */
+#define VEXOR_GUARD_CFG_OFFSET 0x600
+
+/* Byte offset of original_oep_rva inside VexorGuardConfig, needed by the asm
+   entry (which can't use offsetof). A C static_assert keeps them in sync. */
+#define VEXOR_CFG_OFF_ORIGINAL_OEP 8
+
+#ifndef __ASSEMBLER__
 #include <stdint.h>
 
-/* "VEXG" read as little-endian uint32 */
-#define VEXOR_GUARD_MAGIC       0x47584556u
-#define VEXOR_GUARD_ABI_VERSION 1u
-
-/* Which protection stages are active (set by the packer from CLI flags).
-   The guard runs the enabled stages in this order at process start. */
-enum {
-    VEXOR_FLAG_INTEGRITY    = 1u << 0, /* stage 1: verify code region hash   */
-    VEXOR_FLAG_REPORT       = 1u << 1, /* stage 1b: HTTP POST on failure      */
-    VEXOR_FLAG_ANTIDEBUG    = 1u << 2, /* stage 2: detect a debugger          */
-    VEXOR_FLAG_CRASH_ONFAIL = 1u << 3, /* stage 2: terminate on any failure   */
-    VEXOR_FLAG_LICENSE      = 1u << 4, /* stage 3: Ed25519 license check      */
-    VEXOR_FLAG_EXPIRY       = 1u << 5  /* stage 4: reject past expiry_unix     */
-};
-
-/* Layout of the injected ".vexg" section. The packer writes it at pack time;
-   the guard reads it at runtime. All multi-byte fields are little-endian.
+/* Layout of the injected ".vexg" section config. The packer writes it at pack
+   time; the guard reads it at runtime. All multi-byte fields are little-endian.
    Field order/size is the ABI contract: append only, never reorder. */
 typedef struct {
     uint32_t magic;             /*  VEXOR_GUARD_MAGIC                          */
     uint16_t abi_version;       /*  VEXOR_GUARD_ABI_VERSION                    */
     uint16_t flags;             /*  VEXOR_FLAG_* bitmask                       */
+    uint32_t original_oep_rva;  /*  saved AddressOfEntryPoint (offset 8)       */
 
     /* --- stage 1: integrity ------------------------------------------------ */
     uint32_t region_rva;        /*  RVA of the region covered by the hash      */
@@ -66,5 +82,18 @@ uint32_t vexor_crc32(const void *data, uint32_t len);
 #ifdef __cplusplus
 }
 #endif
+
+/* Keep the asm entry's hardcoded offset in sync with the struct. */
+#ifdef __cplusplus
+static_assert(VEXOR_CFG_OFF_ORIGINAL_OEP ==
+                  __builtin_offsetof(VexorGuardConfig, original_oep_rva),
+              "VEXOR_CFG_OFF_ORIGINAL_OEP must match the struct layout");
+#else
+_Static_assert(VEXOR_CFG_OFF_ORIGINAL_OEP ==
+                   __builtin_offsetof(VexorGuardConfig, original_oep_rva),
+               "VEXOR_CFG_OFF_ORIGINAL_OEP must match the struct layout");
+#endif
+
+#endif /* __ASSEMBLER__ */
 
 #endif /* VEXOR_GUARD_H */
