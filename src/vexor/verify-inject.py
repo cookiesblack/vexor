@@ -6,7 +6,7 @@
 import struct,sys
 packed=open(sys.argv[1],"rb").read(); d=open(sys.argv[2],"rb").read()
 blob=open(sys.argv[3] if len(sys.argv)>3 else "guard_amd64_pe.bin","rb").read()
-CFG_OFF=0x2000
+CFG_OFF=0x4000
 ok=True
 def chk(c,m):
     global ok; print(("[PASS] " if c else "[FAIL] ")+m); ok=ok and bool(c)
@@ -37,8 +37,13 @@ chk(len(blob)<=CFG_OFF,"blob fits under cfg offset")
 c=rp+CFG_OFF
 magic,abi,flags,oep,rrva,rsize,rcrc=struct.unpack_from("<IHHIIII",d,c)
 mode=struct.unpack_from("<I",d,c+104)[0]
-chk(magic==0x47584556 and abi==2,"config magic + abi v2")
+licmode=struct.unpack_from("<I",d,c+156)[0]
+failpol,graced=struct.unpack_from("<II",d,c+160)
+chk(magic==0x47584556 and abi==4,"config magic + abi v4")
 chk(mode in (0,1,2),"message_mode valid (%d)"%mode)
+chk(licmode in (0,1,2),"license_mode valid (%d)"%licmode)
+chk(failpol in (0,1,2),"license_fail_policy valid (%d)"%failpol)
+chk(graced<=3650,"license_grace_days sane (%d)"%graced)
 pe=struct.unpack_from("<I",packed,struct.unpack_from("<I",packed,0x3C)[0]+24+16)[0]
 chk(oep==pe,"original_oep == packed entry")
 ro=o4r(d,rrva); chk(crc32(d[ro:ro+rsize])==rcrc,"region CRC matches")

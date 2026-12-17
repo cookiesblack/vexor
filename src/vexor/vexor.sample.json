@@ -6,9 +6,12 @@
   "expired_message": "Masa berlaku lisensi telah habis. Hubungi penyedia aplikasi.",
   "default_expired": "30d",
   "expiry": null,
+  "license_mode": "offline",
+  "license_fail_policy": "fail-closed",
+  "license_grace_days": 7,
   "report_url": "https://api.contoh.com/vexor/report",
   "license_check_url": "https://api.contoh.com/vexor/license",
-  "pub_key": "MCowBQYDK2VwAyEArYdST5lE8kE4b9m1tVx1hP6y2rT3uUuI0oQ2wZr9kqA=",
+  "pub_key": "MCowBQYDK2VwAyEAoJ1pPitZBjQYBBGjimDbKo8mByCZ18AVHWYKDGeuqcg=",
   "report_template_json": {
     "event": "{event}",
     "app": "{app_name}",

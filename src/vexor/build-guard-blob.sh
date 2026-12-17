@@ -2,12 +2,17 @@
 # build-guard-blob.sh -- build the injected Vexor guard as a flat, position-
 # independent PE/x64 code blob (entry at offset 0), for in-place injection.
 #
-# Output: guard_amd64_pe.bin  (raw machine code; the host injector embeds it at
-# offset 0 of the ".vexg" section and points AddressOfEntryPoint at it.)
+# Output: guard_amd64_pe.bin  (raw machine code + read-only data; the host
+# injector embeds it at offset 0 of the ".vexg" section and points
+# AddressOfEntryPoint at it.)
 #
-# The blob must be fully self-contained: no imports, no absolute relocations
-# (so it runs correctly wherever Windows maps the image). This script FAILS if
-# any absolute relocation (ADDR32/ADDR64/DIR32) appears.
+# The blob must be fully self-contained: no imports and no absolute/GOT
+# relocations (so it runs wherever Windows maps the image, with ASLR on). The
+# crypto (Ed25519) needs constant tables, so the guard is compiled with -fPIC:
+# every code and data reference is then PC-relative (IMAGE_REL_AMD64_REL32), and
+# the read-only data (.rdata) is folded into the same output section as the code
+# so it travels with the blob. This script FAILS if any relocation other than
+# IMAGE_REL_AMD64_REL32 appears (which would need a load-time fixup we don't do).
 #
 # Part of Vexor (a fork of UPX); original UPX notices retained project-wide.
 set -euo pipefail
@@ -20,53 +25,73 @@ OBJCOPY=${OBJCOPY:-x86_64-w64-mingw32-objcopy}
 NM=${NM:-x86_64-w64-mingw32-nm}
 OUT=${1:-guard_amd64_pe.bin}
 
+# Config offset the blob must stay under (must match VEXOR_GUARD_CFG_OFFSET).
+CFG_OFFSET=$((0x4000))
+
+# -fPIC => RIP-relative code/data refs (PC-relative, internal, no GOT needed).
+# -fno-plt / -fvisibility=hidden keep the compiler from emitting GOT/PLT slots.
 CFLAGS="-c -Os -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables \
- -fcf-protection=none -fno-jump-tables -mno-red-zone -fno-pic -fno-builtin -I."
+ -fcf-protection=none -fno-jump-tables -mno-red-zone -fno-builtin \
+ -fPIC -fno-plt -fvisibility=hidden -I."
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-echo "[1/4] compile"
+echo "[1/5] compile"
 # NB: 00_entry must link first so vexor_guard_entry lands at section offset 0.
 $CC $CFLAGS guard_entry_amd64.S  -o "$TMP/00_entry.o"
 $CC $CFLAGS guard_amd64_pe.c     -o "$TMP/10_guard.o"
 $CC $CFLAGS guard_winapi_amd64.c -o "$TMP/15_winapi.o"
 $CC $CFLAGS vexor_crc32.c        -o "$TMP/20_crc.o"
+$CC $CFLAGS vexor_ed25519.c      -o "$TMP/30_ed.o"
+$CC $CFLAGS vexor_license.c      -o "$TMP/40_lic.o"
+$CC $CFLAGS vexor_report.c       -o "$TMP/50_report.o"
 
-echo "[2/4] reject absolute relocations (blob must be position-independent)"
+echo "[2/5] reject non-PC-relative relocations (blob must be position-independent)"
 bad=0
 for o in "$TMP"/*.o; do
-  if $OBJDUMP -r "$o" 2>/dev/null | egrep -i 'ADDR32[^N]|ADDR64|DIR32|R_X86_64_64|_32S?[^ ]* ' >/dev/null; then
-    echo "  ABSOLUTE RELOC in $o:"; $OBJDUMP -r "$o" | egrep -i 'ADDR|DIR|_64'; bad=1
+  types=$($OBJDUMP -r "$o" 2>/dev/null \
+          | awk 'NF>=3 && $1 ~ /^[0-9a-f]+$/ {print $2}' \
+          | grep -v '^IMAGE_REL_AMD64_REL32$' | sort -u || true)
+  if [ -n "$types" ]; then
+    echo "  NON-PC-RELATIVE RELOC in $(basename "$o"): $types"
+    $OBJDUMP -r "$o" | grep -v REL32 | head
+    bad=1
   fi
+  # a writable/zero-init global would need a data section the blob can't carry
+  bss=$(x86_64-w64-mingw32-size "$o" 2>/dev/null | awk 'NR==2{print $3}')
+  if [ "${bss:-0}" != "0" ]; then echo "  MUTABLE GLOBAL (.bss=$bss) in $(basename "$o")"; bad=1; fi
 done
-[ $bad -eq 0 ] || { echo "FAIL: absolute relocations present"; exit 1; }
-echo "  OK: only PC-relative (REL32) relocations"
+[ $bad -eq 0 ] || { echo "FAIL: blob is not self-contained / position-independent"; exit 1; }
+echo "  OK: only IMAGE_REL_AMD64_REL32 (PC-relative), no .bss/.data"
 
-echo "[3/4] link flat (image base 0, entry first)"
-# Step 2 proved every relocation is PC-relative and internal, so the blob needs
-# nothing outside its own .text: any .rodata/.data access would require an
-# absolute reloc, and there are none. We therefore emit .text alone, with the
-# entry object linked first so vexor_guard_entry lands at offset 0. Non-.text
-# output (compiler ident, unwind) is extracted away in step 4.
+echo "[3/5] link flat (image base 0, entry first, .rdata folded into .text)"
+# Every reloc is PC-relative and internal (step 2), so code and read-only data
+# can share one output section and be extracted together. 00_entry.o first =>
+# vexor_guard_entry at offset 0.
 cat > "$TMP/flat.ld" <<'EOF'
 ENTRY(vexor_guard_entry)
 SECTIONS {
   . = 0;
-  .text : { *(.text) *(.text.*) }
-  /DISCARD/ : { *(.pdata) *(.xdata) *(.bss) *(.comment) *(.note.*) *(.idata*) *(.reloc) }
+  .text : {
+    *(.ventry)
+    *(.text) *(.text.*)
+    *(.rdata) *(.rdata.*) *(.rdata$*) *(.rodata) *(.rodata.*)
+    *(.data) *(.data.*) *(.data$*)
+  }
+  /DISCARD/ : { *(.pdata) *(.xdata) *(.bss) *(.comment) *(.note.*) *(.idata*) *(.reloc) *(.drectve) }
 }
 EOF
-# 00_entry.o first => vexor_guard_entry at VMA/offset 0.
 $LD --image-base 0 -o "$TMP/blob.pe" -T "$TMP/flat.ld" \
-    "$TMP/00_entry.o" "$TMP/10_guard.o" "$TMP/15_winapi.o" "$TMP/20_crc.o"
+    "$TMP/00_entry.o" "$TMP/10_guard.o" "$TMP/15_winapi.o" "$TMP/20_crc.o" \
+    "$TMP/30_ed.o" "$TMP/40_lic.o" "$TMP/50_report.o"
 
-echo "[4/4] extract raw bytes + verify entry at offset 0"
+echo "[4/5] extract raw bytes + verify entry at offset 0"
 $OBJCOPY -O binary -j .text "$TMP/blob.pe" "$OUT"
 sz=$(stat -c %s "$OUT")
 ent=$($NM "$TMP/blob.pe" 2>/dev/null | awk '/ vexor_guard_entry$/{print $1}')
-echo "  blob size: $sz bytes; vexor_guard_entry VMA: 0x$ent"
-[ "$sz" -lt $((0x600)) ] || { echo "FAIL: blob >= cfg offset 0x600"; exit 1; }
+echo "  blob size: $sz bytes; vexor_guard_entry VMA: 0x$ent; cfg offset: $(printf 0x%x $CFG_OFFSET)"
+[ "$sz" -lt "$CFG_OFFSET" ] || { echo "FAIL: blob >= cfg offset $(printf 0x%x $CFG_OFFSET)"; exit 1; }
 [ $((16#$ent)) -eq 0 ] || { echo "FAIL: entry not at offset 0 (0x$ent)"; exit 1; }
 head -c4 "$OUT" | od -An -tx1 | grep -q '48 83 ec 38' \
   && echo "  OK: starts with 'sub \$0x38,%rsp'" || { echo "FAIL: unexpected entry bytes"; exit 1; }

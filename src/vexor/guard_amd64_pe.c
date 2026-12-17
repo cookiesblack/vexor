@@ -6,16 +6,17 @@
      x86_64-w64-mingw32-gcc -c -O2 -ffreestanding -fno-stack-protector -nostdlib
 
    Staged build-out (per VEXOR_PLAN.md §7, Tahap 1):
-     stage 1  integrity check              -- implemented below (CRC-32)
-     stage 1b report to URL (HTTP POST)    -- TODO (WinHTTP, URL from .vexg)
-     stage 2  anti-debug + auto-crash       -- crash done; detection TODO (PEB/APIs)
-     stage 3  license check (Ed25519)       -- TODO (verify with embedded pubkey)
-     stage 4  expiry lock                   -- TODO (compare now vs expiry_unix)
+     stage 1  integrity check              -- CRC-32 (implemented below)
+     stage 1b report to URL (HTTP POST)    -- vexor_report_send (guard_winapi)
+     stage 2  anti-debug + auto-crash       -- PEB.BeingDebugged + ExitProcess
+     stage 3  license check (Ed25519/online)-- vexor_license_ok (guard_winapi)
+     stage 4  expiry lock                   -- compare now vs expiry_unix
 
    Part of Vexor (a fork of UPX). All original UPX copyright/license notices are
    retained project-wide; Vexor additions (C) 2026 Edwin Rizal Pelleng.
  */
 #include "vexor_guard.h"
+#include "vexor_license.h"
 
 /* Terminate. Prefer a clean ExitProcess (resolved via the PEB in
    guard_winapi_amd64.c); vexor_terminate falls back to a hard trap. */
@@ -44,13 +45,16 @@ static int vexor_guard_expired(const VexorGuardConfig *cfg, int64_t now_unix) {
     return cfg->expiry_unix != 0 && now_unix > cfg->expiry_unix;
 }
 
-/* stage 1b -- report an integrity failure. TODO: POST to the URL stored at
-   cfg->report_url_rva using WinHTTP (also resolved via the PEB). */
+/* stage 1b -- report an integrity failure: POST the expanded report template to
+   cfg->report_url (WinHTTP, resolved via the PEB). Best effort; never blocks the
+   failure handling. */
 static void vexor_guard_report_failure(const uint8_t *image_base,
                                        const VexorGuardConfig *cfg) {
-    (void) image_base;
-    (void) cfg;
-    /* stub: no network yet */
+    if (cfg->report_url_rva && cfg->report_url_len) {
+        const char ev[] = {'t', 'a', 'm', 'p', 'e', 'r', 0};
+        const char rs[] = {'i', 'n', 't', 'e', 'g', 'r', 'i', 't', 'y', 0};
+        vexor_report_send(image_base, cfg, ev, rs);
+    }
 }
 
 /* stage 1 -- integrity: hash the protected region and compare to the value the
@@ -90,6 +94,18 @@ void vexor_guard_run(const uint8_t *image_base, const VexorGuardConfig *cfg) {
         }
     }
 
+    /* stage 3 -- license. VEXOR_FLAG_LICENSE gates it; license_mode picks the
+       offline (Ed25519) or online (HTTP) check. A failed check reuses the
+       "expired" message (its text already speaks of licensing). */
+    if ((cfg->flags & VEXOR_FLAG_LICENSE) &&
+        cfg->license_mode != VEXOR_LICMODE_NONE) {
+        if (!vexor_license_ok(image_base, cfg)) {
+            vexor_show_message(image_base, cfg, cfg->expired_rva, cfg->expired_len, 1);
+            if (cfg->flags & VEXOR_FLAG_CRASH_ONFAIL)
+                vexor_guard_crash();
+        }
+    }
+
     if (cfg->flags & VEXOR_FLAG_EXPIRY) {
         if (vexor_guard_expired(cfg, vexor_now_unix())) {
             vexor_show_message(image_base, cfg, cfg->expired_rva, cfg->expired_len, 1);
@@ -98,9 +114,9 @@ void vexor_guard_run(const uint8_t *image_base, const VexorGuardConfig *cfg) {
         }
     }
 
-    /* All checks passed: greet (if configured) and let the real program run.
-       stage 3 (license: Ed25519 offline with cfg->license_pubkey and/or the
-       online cfg->license_url) is added in a later stage. */
+    /* All checks passed: greet (if a welcome message is configured; an empty
+       welcome stays silent because vexor_show_message returns on len == 0) and
+       let the real program run. */
     vexor_show_message(image_base, cfg, cfg->welcome_rva, cfg->welcome_len, 0);
     (void) image_base;
 }
