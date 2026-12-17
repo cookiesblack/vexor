@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "vexor_guard.h"
+#include "vexor_license.h"
 #include "guard_amd64_pe_blob.h"
 
 namespace {
@@ -53,6 +54,7 @@ struct VexorInjectOptions {
     std::string welcome_msg, tamper_msg, debugger_msg, expired_msg;
     uint8_t  pubkey[32] = {0};
     bool     have_pubkey = false;
+    uint32_t license_mode = VEXOR_LICMODE_NONE; // offline / online / none
 };
 
 /* Returns true on success; on failure returns false and fills *err. */
@@ -169,6 +171,7 @@ bool vexor_inject_pe(std::vector<uint8_t> *buf, const VexorInjectOptions &opt,
     cfg.original_oep_rva = oldentry;
     cfg.region_rva = region_rva; cfg.region_size = region_size; cfg.region_crc32 = region_crc;
     cfg.message_mode = opt.message_mode;
+    cfg.license_mode = opt.license_mode;
     cfg.expiry_unix = opt.expiry_explicit ? opt.expiry_unix
                                           : (int64_t)std::time(nullptr) + opt.default_expired_secs;
     std::memcpy(cfg.license_pubkey, opt.pubkey, 32);
@@ -328,7 +331,9 @@ int main(int argc, char **argv){
         else if(a=="--config"&&i+1<argc)cfgpath=argv[++i];
         else if(a=="--report-url"&&i+1<argc){o.report_url=argv[++i];o.flags|=VEXOR_FLAG_REPORT;}
         else if(a=="--expiry"&&i+1<argc){ if(parse_when(argv[++i],o.expiry_unix)){o.expiry_explicit=true;o.flags|=VEXOR_FLAG_EXPIRY;} }
-        else if(a=="--pubkey"&&i+1<argc){ if(set_pubkey(argv[++i],o.pubkey)){o.have_pubkey=true;o.flags|=VEXOR_FLAG_LICENSE;} }
+        else if(a=="--pubkey"&&i+1<argc){ if(set_pubkey(argv[++i],o.pubkey)){o.have_pubkey=true;} }
+        else if(a=="--license-mode"&&i+1<argc){ std::string m=argv[++i];
+            o.license_mode = (m=="offline")?VEXOR_LICMODE_OFFLINE : (m=="online")?VEXOR_LICMODE_ONLINE : VEXOR_LICMODE_NONE; }
         else if(a=="--no-antidebug")o.flags&=~(uint16_t)VEXOR_FLAG_ANTIDEBUG;
         else if(a[0]!='-')in=argv[i];
     }
@@ -348,7 +353,8 @@ int main(int argc, char **argv){
             else if(k=="expiry"){ if(v!="null"&&!v.empty()&&parse_when(v,o.expiry_unix)){expiry_set=true;} }
             else if(k=="report_url"){ if(v!="null"&&!v.empty()){o.report_url=v;o.flags|=VEXOR_FLAG_REPORT;} }
             else if(k=="license_check_url"){ if(v!="null"&&!v.empty())o.license_url=v; }
-            else if(k=="pub_key"){ if(v!="null"&&!v.empty()&&set_pubkey(v,o.pubkey)){o.have_pubkey=true;o.flags|=VEXOR_FLAG_LICENSE;} }
+            else if(k=="pub_key"){ if(v!="null"&&!v.empty()&&set_pubkey(v,o.pubkey)){o.have_pubkey=true;} }
+            else if(k=="license_mode"){ o.license_mode = (v=="offline")?VEXOR_LICMODE_OFFLINE : (v=="online")?VEXOR_LICMODE_ONLINE : VEXOR_LICMODE_NONE; }
             else if(k=="report_template_json"){ if(v!="null")o.report_template=v; }
         }
         if(expiry_set){ o.expiry_explicit=true; o.flags|=VEXOR_FLAG_EXPIRY; }
@@ -357,15 +363,29 @@ int main(int argc, char **argv){
         }
         // messages present but mode defaulted? keep messagebox default already set.
     }
+    // Resolve license mode -> VEXOR_FLAG_LICENSE. Default: a pubkey alone implies
+    // offline. Offline needs a pubkey; online needs a license_check_url.
+    if(o.license_mode==VEXOR_LICMODE_NONE && o.have_pubkey) o.license_mode=VEXOR_LICMODE_OFFLINE;
+    if(o.license_mode==VEXOR_LICMODE_OFFLINE){
+        if(o.have_pubkey) o.flags|=VEXOR_FLAG_LICENSE;
+        else { std::fprintf(stderr,"warning: license_mode=offline but no pub_key; license check disabled\n");
+               o.license_mode=VEXOR_LICMODE_NONE; }
+    } else if(o.license_mode==VEXOR_LICMODE_ONLINE){
+        if(!o.license_url.empty()) o.flags|=VEXOR_FLAG_LICENSE;
+        else { std::fprintf(stderr,"warning: license_mode=online but no license_check_url; license check disabled\n");
+               o.license_mode=VEXOR_LICMODE_NONE; }
+    }
     if(!in||!out){ std::fprintf(stderr,
         "usage: vexor-inject <packed.exe> -o <out.exe> [--config vexor.json]\n"
-        "                    [--report-url U] [--expiry WHEN] [--pubkey HEX|B64] [--no-antidebug]\n"); return 2; }
+        "                    [--report-url U] [--expiry WHEN] [--pubkey HEX|B64]\n"
+        "                    [--license-mode offline|online] [--no-antidebug]\n"); return 2; }
     std::vector<uint8_t> buf; if(!readfile(in,buf)){ std::fprintf(stderr,"cannot read %s\n",in); return 1; }
     std::string err;
     if(!vexor_inject_pe(&buf,o,&err)){ std::fprintf(stderr,"inject failed: %s\n",err.c_str()); return 1; }
     if(!writefile(out,buf)){ std::fprintf(stderr,"cannot write %s\n",out); return 1; }
-    std::fprintf(stderr,"ok: %s (%zu bytes) flags=0x%02x mode=%u expiry=%lld\n",
-                 out,buf.size(),o.flags,o.message_mode,(long long)(o.expiry_explicit?o.expiry_unix:0));
+    std::fprintf(stderr,"ok: %s (%zu bytes) flags=0x%02x msg_mode=%u lic_mode=%u expiry=%lld\n",
+                 out,buf.size(),o.flags,o.message_mode,o.license_mode,
+                 (long long)(o.expiry_explicit?o.expiry_unix:0));
     return 0;
 }
 #endif

@@ -13,7 +13,7 @@
 
 /* "VEXG" read as little-endian uint32 */
 #define VEXOR_GUARD_MAGIC       0x47584556
-#define VEXOR_GUARD_ABI_VERSION 2
+#define VEXOR_GUARD_ABI_VERSION 3
 
 /* message_mode: how the guard shows welcome/failure messages. */
 #define VEXOR_MSG_NONE       0
@@ -39,8 +39,9 @@
    section_base + VEXOR_GUARD_CFG_OFFSET (position-independent), runs its checks,
    then jumps to image_base + original_oep_rva (the real, saved entry point).
    The code reserve leaves room for the report (WinHTTP) and license (Ed25519)
-   stages to grow the blob without disturbing the config/string layout. */
-#define VEXOR_GUARD_CFG_OFFSET 0x2000
+   stages. With both stages present the blob is ~13 KB, so the config sits at
+   0x4000 (16 KB), leaving headroom for future growth. */
+#define VEXOR_GUARD_CFG_OFFSET 0x4000
 
 /* Byte offset of original_oep_rva inside VexorGuardConfig, needed by the asm
    entry (which can't use offsetof). A C static_assert keeps them in sync. */
@@ -93,7 +94,11 @@ typedef struct {
     uint32_t report_tpl_rva;    /*  JSON payload template for the report       */
     uint32_t report_tpl_len;
 
-    uint32_t reserved[4];       /*  zero; room to append without breaking ABI  */
+    /* --- ABI v3: license mode select ------------------------------------- */
+    uint32_t license_mode;      /*  VEXOR_LICMODE_* (offline/online, see
+                                    vexor_license.h). Only the selected check
+                                    runs; VEXOR_FLAG_LICENSE gates it.         */
+    uint32_t reserved[3];       /*  zero; room to append without breaking ABI  */
 } VexorGuardConfig;
 
 /* Portable CRC-32 (IEEE 802.3, reflected, poly 0xEDB88320). Shared by the
@@ -111,6 +116,16 @@ int64_t vexor_now_unix(void);                         /* 0 if time unavailable  
 void vexor_show_message(const uint8_t *image_base, const VexorGuardConfig *cfg,
                         uint32_t rva, uint32_t len, int is_error);
 void vexor_terminate(void);                           /* clean exit, else trap   */
+
+/* C: volume serial number (machine binding / {machine_id}); 0 if unavailable. */
+uint32_t vexor_machine_id(void);
+/* stage 1b: expand cfg->report_tpl and POST it to cfg->report_url (best effort,
+   WinHTTP resolved via PEB). event/reason fill the template's placeholders. */
+void vexor_report_send(const uint8_t *image_base, const VexorGuardConfig *cfg,
+                       const char *event, const char *reason);
+/* stage 3: license check per cfg->license_mode. Returns 1 if licensed/allowed,
+   0 if the check definitively failed. Fails closed on errors. */
+int vexor_license_ok(const uint8_t *image_base, const VexorGuardConfig *cfg);
 #ifdef __cplusplus
 }
 #endif

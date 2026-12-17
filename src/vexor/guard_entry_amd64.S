@@ -13,7 +13,9 @@
  */
 #include "vexor_guard.h"
 
-    .text
+    /* Dedicated section so the linker script can force it to blob offset 0,
+       regardless of how the other objects' .text are ordered. */
+    .section .ventry,"xr"
     .globl  vexor_guard_entry
     .def    vexor_guard_entry; .scl 2; .type 32; .endef
 vexor_guard_entry:
