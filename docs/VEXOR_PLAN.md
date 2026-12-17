@@ -156,8 +156,21 @@ jalan lebih dulu — tanpa mengubah stub dekompresi UPX sama sekali. (Perlu rise
 6. Fitur #3 Report ke URL via HTTP POST (WinHTTP).
 7. Uji: pack biner contoh, verifikasi tiap fitur, cek dampak AV.
 
+### Tahap 1.5 — Anti-Reverse-Engineering (PE/x64) — DIKERJAKAN SEBELUM ELF (permintaan Edwin, 2026-12-17)
+Memperkuat `vexor_guard` PE/x64 terhadap pembongkaran (reverse engineering). **Belum diimplementasi — baru rencana.**
+Semua teknik jadi **opsi yang bisa dipilih via config/CLI** (flag per-teknik), karena sebagian (anti-VM, deteksi tool)
+rawan false-positive dan deteksi AV. Semua memakai jalur respon yang sudah ada: tampilkan pesan → report (bila diset) → crash.
+Cakupan & urutan yang diusulkan ada di **§12**. Ringkas urutannya:
+1. Perkuat anti-debug (NtGlobalFlag, heap flags, DR0-7, NtQueryInformationProcess, CheckRemoteDebuggerPresent).
+2. Timing/RDTSC + cek berbasis exception (trap flag, int3/int 2d, closed-handle).
+3. Deteksi tool RE yang berjalan (daftar proses/jendela — konfigurable).
+4. Anti-dump ringan (acak/hapus header PE saat runtime, cek SizeOfImage).
+5. Anti-disassembly / obfuscation ringan pada blob guard (opaque predicate, junk, self-CRC blob).
+6. Anti-VM/sandbox (OPSIONAL, default MATI — false-positive tinggi di cloud/VM sah).
+
 ### Tahap 2 — ELF Linux x64
 - Port `vexor_guard` ke ELF (`p_lx_elf.cpp`): integrity, anti-debug (`ptrace`), license, expired, report (libcurl/socket).
+- (Teknik anti-RE Tahap 1.5 yang relevan ikut diport ke ELF di sini: `/proc/self/status` TracerPid, ptrace self-attach, cek `LD_PRELOAD`/`gdb`/`strace`, dll.)
 
 ### Tahap 3 — Mach-O arm64 (macOS)
 - Port ke `p_mach.cpp`: anti-debug (`sysctl`/`ptrace(PT_DENY_ATTACH)`), code signing macOS jadi pertimbangan besar.
@@ -264,6 +277,75 @@ Rekomendasi: **Opsi A2** — kokoh, bisa diuji, dan tetap satu file. Menunggu pi
 - ✅ anti-debug: baca `PEB.BeingDebugged` (inline asm `gs:[0x60]+2`, tanpa import)
 - ✅ expiry: pembandingan `now > expiry_unix` (sumber waktu masih TODO, butuh API)
 - ⏳ report HTTP POST (WinHTTP) & license Ed25519 — implementasinya tergantung Opsi A1/A2 (import vs PEB-walk)
+
+---
+
+## 12. Tahap 1.5 — Anti-Reverse-Engineering (PE/x64): cakupan & urutan usulan
+
+> Ditambahkan 2026-12-17 atas permintaan Edwin: deteksi + proteksi anti reverse-engineering, dikerjakan **sebelum**
+> Tahap 2 (ELF). **Ini baru rencana — belum ada implementasi.** Minta konfirmasi Edwin atas cakupan & urutan di bawah.
+
+### Prinsip
+- **Semua teknik = opsi yang bisa dipilih** lewat flag di `vexor.json` / CLI (mis. `anti_re` sebagai objek atau flag
+  per-teknik). Default konservatif: hanya yang berisiko-rendah yang menyala; anti-VM & deteksi-tool **default mati**.
+- **Satu jalur respon** (reuse yang sudah ada): deteksi → pesan opsional → `vexor_report_send` (bila report diset) → crash/exit.
+  Report memakai `{event}` yang sudah ada (mis. `debugger`, `re_tool`, `vm`, `tamper`), jadi tak perlu ABI besar baru.
+- **Ekspektasi realistis:** anti-RE menaikkan usaha penyerang, bukan jaminan. Menambah teknik juga **menaikkan risiko
+  false-positive & deteksi AV/EDR** (lihat §5). Karena itu bisa dipilih dan default-nya hati-hati.
+- **Keterbatasan uji:** sama seperti fitur lain — **tak bisa diuji runtime di sini** (tanpa Wine). Dikirim ke Edwin
+  untuk diuji di Windows, dan ditandai belum-teruji sampai itu.
+
+### Cakupan teknik (PE/x64), per kategori
+
+**1. Anti-debug diperluas** (risiko false-positive rendah → prioritas tertinggi)
+- `NtGlobalFlag` di PEB+0xBC (FLG_HEAP_ENABLE_TAIL_CHECK/FREE_CHECK/VALIDATE_PARAMETERS → jejak debugger).
+- Heap flags: `ProcessHeap.Flags`/`ForceFlags` (PEB → heap) menandakan dijalankan di bawah debugger.
+- Hardware breakpoint: `GetThreadContext` → cek DR0-DR3/DR7 ≠ 0.
+- `NtQueryInformationProcess`: ProcessDebugPort (7), ProcessDebugObjectHandle (30), ProcessDebugFlags (31).
+- `CheckRemoteDebuggerPresent` / `IsDebuggerPresent` (sudah ada PEB.BeingDebugged; ini melengkapi).
+- Semua via resolusi API lewat PEB-walk + hash (pola yang sudah dipakai guard).
+
+**2. Timing & exception-based** (risiko sedang — timing bisa false-positive di mesin lambat)
+- RDTSC/`QueryPerformanceCounter` delta mengelilingi blok kecil → lonjakan besar = sedang di-trace/single-step.
+- Trap flag (set TF, harapkan SINGLE_STEP exception) + `int 3` / `int 0x2d` + closed-handle (`CloseHandle` invalid → exception beda di bawah debugger).
+- Butuh pemasang SEH/VEH ringan di guard (hati-hati: guard saat ini flat/no-import; perlu riset kelayakan di blob PIC).
+
+**3. Deteksi tool RE yang berjalan** (risiko false-positive sedang-tinggi → default MATI, daftar konfigurable)
+- Enumerasi proses (`CreateToolhelp32Snapshot`/`Process32Next`) cocokkan nama tool: x64dbg, x32dbg, ollydbg, ida/ida64,
+  ghidra, windbg, immunity, cheatengine, procmon, procexp, wireshark, fiddler, scylla, pe-bear, dll.
+- Judul/kelas jendela (`FindWindow`/`EnumWindows`) milik debugger/disassembler.
+- Daftar nama disimpan di config (Edwin bisa tambah/kurangi); dicocokkan case-insensitive.
+
+**4. Anti-dump ringan** (risiko rendah-sedang)
+- Saat runtime, acak/kosongkan sebagian header PE di memori setelah dipakai (menyulitkan dump→rebuild).
+- Cek `SizeOfImage`/konsistensi header vs yang diharapkan.
+- Catatan: tata letak injeksi kita (section `.vexg`, entry redirection) perlu dijaga agar anti-dump tak merusak alur sendiri.
+
+**5. Anti-disassembly / obfuscation ringan — pada BLOB GUARD saja** (risiko rendah)
+- Opaque predicate + junk/overlapping bytes di blob guard untuk mempersulit disassembler statis.
+- API hashing & string di-stack **sudah dilakukan**. Tambah: self-CRC blob guard (guard memeriksa dirinya sendiri),
+  dan cek CRC IAT/region tambahan (perkuat anti-tamper §yang sudah ada).
+- Control-flow flattening penuh = berat, **ditunda** (bukan untuk tahap ini).
+
+**6. Anti-VM / sandbox** (risiko false-positive TINGGI → default MATI, hanya kalau Edwin minta)
+- CPUID hypervisor-bit + vendor string (VMware/VBox/KVM/Hyper-V), OUI MAC, artefak registry/device, core/RAM/disk kecil,
+  uptime pendek, tak ada input manusia.
+- **Peringatan:** banyak pengguna sah pakai VM/cloud/RDP → mudah salah blokir. Hanya aktifkan bila model ancaman Edwin menuntutnya.
+
+### Urutan kerja yang diusulkan (dalam Tahap 1.5)
+1. Kategori **1** (anti-debug diperluas) — nilai tertinggi, false-positive rendah.
+2. Kategori **2** (timing + exception) — perlu riset kelayakan SEH/VEH di blob PIC dulu.
+3. Kategori **3** (deteksi tool, konfigurable, default mati).
+4. Kategori **4** (anti-dump ringan).
+5. Kategori **5** (self-CRC blob + obfuscation ringan).
+6. Kategori **6** (anti-VM, opsional, default mati) — terakhir, hanya bila diminta.
+
+Tiap kategori: tambah flag config + CLI, sambungkan ke jalur report+crash, uji statik di sini, kirim ke Edwin untuk uji Windows.
+
+### Keputusan yang diminta dari Edwin sebelum implementasi
+- Setuju cakupan & urutan di atas? Ada teknik yang ingin ditamb/dihilangkan?
+- Kategori 3 (deteksi tool) & 6 (anti-VM): aktifkan atau cukup sediakan opsinya (default mati)?
+- Seberapa agresif? (makin agresif makin tinggi risiko AV menandai + false-positive di mesin pengguna sah)
 
 ---
 
