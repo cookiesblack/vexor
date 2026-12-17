@@ -7,6 +7,8 @@
   "default_expired": "30d",
   "expiry": null,
   "license_mode": "offline",
+  "license_fail_policy": "fail-closed",
+  "license_grace_days": 7,
   "report_url": "https://api.contoh.com/vexor/report",
   "license_check_url": "https://api.contoh.com/vexor/license",
   "pub_key": "MCowBQYDK2VwAyEAoJ1pPitZBjQYBBGjimDbKo8mByCZ18AVHWYKDGeuqcg=",

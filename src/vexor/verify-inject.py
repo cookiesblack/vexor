@@ -38,9 +38,12 @@ c=rp+CFG_OFF
 magic,abi,flags,oep,rrva,rsize,rcrc=struct.unpack_from("<IHHIIII",d,c)
 mode=struct.unpack_from("<I",d,c+104)[0]
 licmode=struct.unpack_from("<I",d,c+156)[0]
-chk(magic==0x47584556 and abi==3,"config magic + abi v3")
+failpol,graced=struct.unpack_from("<II",d,c+160)
+chk(magic==0x47584556 and abi==4,"config magic + abi v4")
 chk(mode in (0,1,2),"message_mode valid (%d)"%mode)
 chk(licmode in (0,1,2),"license_mode valid (%d)"%licmode)
+chk(failpol in (0,1,2),"license_fail_policy valid (%d)"%failpol)
+chk(graced<=3650,"license_grace_days sane (%d)"%graced)
 pe=struct.unpack_from("<I",packed,struct.unpack_from("<I",packed,0x3C)[0]+24+16)[0]
 chk(oep==pe,"original_oep == packed entry")
 ro=o4r(d,rrva); chk(crc32(d[ro:ro+rsize])==rcrc,"region CRC matches")

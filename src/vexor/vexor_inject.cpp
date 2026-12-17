@@ -55,6 +55,8 @@ struct VexorInjectOptions {
     uint8_t  pubkey[32] = {0};
     bool     have_pubkey = false;
     uint32_t license_mode = VEXOR_LICMODE_NONE; // offline / online / none
+    uint32_t license_fail_policy = VEXOR_LIC_FAIL_CLOSED; // online: server unreachable
+    uint32_t license_grace_days = 0; // grace window (policy == grace)
 };
 
 /* Returns true on success; on failure returns false and fills *err. */
@@ -172,6 +174,8 @@ bool vexor_inject_pe(std::vector<uint8_t> *buf, const VexorInjectOptions &opt,
     cfg.region_rva = region_rva; cfg.region_size = region_size; cfg.region_crc32 = region_crc;
     cfg.message_mode = opt.message_mode;
     cfg.license_mode = opt.license_mode;
+    cfg.license_fail_policy = opt.license_fail_policy;
+    cfg.license_grace_days = opt.license_grace_days;
     cfg.expiry_unix = opt.expiry_explicit ? opt.expiry_unix
                                           : (int64_t)std::time(nullptr) + opt.default_expired_secs;
     std::memcpy(cfg.license_pubkey, opt.pubkey, 32);
@@ -334,6 +338,10 @@ int main(int argc, char **argv){
         else if(a=="--pubkey"&&i+1<argc){ if(set_pubkey(argv[++i],o.pubkey)){o.have_pubkey=true;} }
         else if(a=="--license-mode"&&i+1<argc){ std::string m=argv[++i];
             o.license_mode = (m=="offline")?VEXOR_LICMODE_OFFLINE : (m=="online")?VEXOR_LICMODE_ONLINE : VEXOR_LICMODE_NONE; }
+        else if(a=="--license-fail-policy"&&i+1<argc){ std::string m=argv[++i];
+            o.license_fail_policy = (m=="fail-open"||m=="open")?VEXOR_LIC_FAIL_OPEN : (m=="grace")?VEXOR_LIC_FAIL_GRACE : VEXOR_LIC_FAIL_CLOSED; }
+        else if(a=="--license-grace-days"&&i+1<argc){ std::string d=argv[++i]; uint32_t g=0;
+            for(char c: d) if(c>='0'&&c<='9') g=g*10+(uint32_t)(c-'0'); o.license_grace_days=g; }
         else if(a=="--no-antidebug")o.flags&=~(uint16_t)VEXOR_FLAG_ANTIDEBUG;
         else if(a[0]!='-')in=argv[i];
     }
@@ -355,6 +363,8 @@ int main(int argc, char **argv){
             else if(k=="license_check_url"){ if(v!="null"&&!v.empty())o.license_url=v; }
             else if(k=="pub_key"){ if(v!="null"&&!v.empty()&&set_pubkey(v,o.pubkey)){o.have_pubkey=true;} }
             else if(k=="license_mode"){ o.license_mode = (v=="offline")?VEXOR_LICMODE_OFFLINE : (v=="online")?VEXOR_LICMODE_ONLINE : VEXOR_LICMODE_NONE; }
+            else if(k=="license_fail_policy"){ o.license_fail_policy = (v=="fail-open"||v=="open")?VEXOR_LIC_FAIL_OPEN : (v=="grace")?VEXOR_LIC_FAIL_GRACE : VEXOR_LIC_FAIL_CLOSED; }
+            else if(k=="license_grace_days"){ uint32_t g=0; for(char c: v) if(c>='0'&&c<='9') g=g*10+(uint32_t)(c-'0'); o.license_grace_days=g; }
             else if(k=="report_template_json"){ if(v!="null")o.report_template=v; }
         }
         if(expiry_set){ o.expiry_explicit=true; o.flags|=VEXOR_FLAG_EXPIRY; }
@@ -375,16 +385,23 @@ int main(int argc, char **argv){
         else { std::fprintf(stderr,"warning: license_mode=online but no license_check_url; license check disabled\n");
                o.license_mode=VEXOR_LICMODE_NONE; }
     }
+    if(o.license_mode==VEXOR_LICMODE_ONLINE && o.license_fail_policy==VEXOR_LIC_FAIL_GRACE && o.license_grace_days==0){
+        std::fprintf(stderr,"warning: license_fail_policy=grace but license_grace_days=0; defaulting to 7\n");
+        o.license_grace_days=7;
+    }
     if(!in||!out){ std::fprintf(stderr,
         "usage: vexor-inject <packed.exe> -o <out.exe> [--config vexor.json]\n"
         "                    [--report-url U] [--expiry WHEN] [--pubkey HEX|B64]\n"
-        "                    [--license-mode offline|online] [--no-antidebug]\n"); return 2; }
+        "                    [--license-mode offline|online]\n"
+        "                    [--license-fail-policy fail-closed|fail-open|grace]\n"
+        "                    [--license-grace-days N] [--no-antidebug]\n"); return 2; }
     std::vector<uint8_t> buf; if(!readfile(in,buf)){ std::fprintf(stderr,"cannot read %s\n",in); return 1; }
     std::string err;
     if(!vexor_inject_pe(&buf,o,&err)){ std::fprintf(stderr,"inject failed: %s\n",err.c_str()); return 1; }
     if(!writefile(out,buf)){ std::fprintf(stderr,"cannot write %s\n",out); return 1; }
-    std::fprintf(stderr,"ok: %s (%zu bytes) flags=0x%02x msg_mode=%u lic_mode=%u expiry=%lld\n",
+    std::fprintf(stderr,"ok: %s (%zu bytes) flags=0x%02x msg_mode=%u lic_mode=%u fail_policy=%u grace_days=%u expiry=%lld\n",
                  out,buf.size(),o.flags,o.message_mode,o.license_mode,
+                 o.license_fail_policy,o.license_grace_days,
                  (long long)(o.expiry_explicit?o.expiry_unix:0));
     return 0;
 }

@@ -13,7 +13,15 @@
 
 /* "VEXG" read as little-endian uint32 */
 #define VEXOR_GUARD_MAGIC       0x47584556
-#define VEXOR_GUARD_ABI_VERSION 3
+#define VEXOR_GUARD_ABI_VERSION 4
+
+/* license_fail_policy: what the ONLINE license check does when the license
+   server cannot be reached (offline mode never contacts a server, so this is
+   ignored there). */
+#define VEXOR_LIC_FAIL_CLOSED 0  /* deny (stop) when unreachable -- safest       */
+#define VEXOR_LIC_FAIL_OPEN   1  /* allow when unreachable -- never blocks user  */
+#define VEXOR_LIC_FAIL_GRACE  2  /* allow for license_grace_days after the last
+                                    successful online check, then deny           */
 
 /* message_mode: how the guard shows welcome/failure messages. */
 #define VEXOR_MSG_NONE       0
@@ -98,7 +106,11 @@ typedef struct {
     uint32_t license_mode;      /*  VEXOR_LICMODE_* (offline/online, see
                                     vexor_license.h). Only the selected check
                                     runs; VEXOR_FLAG_LICENSE gates it.         */
-    uint32_t reserved[3];       /*  zero; room to append without breaking ABI  */
+
+    /* --- ABI v4: online license-server-unreachable policy ---------------- */
+    uint32_t license_fail_policy;/* VEXOR_LIC_FAIL_* (online mode only)         */
+    uint32_t license_grace_days; /* grace window in days (policy == GRACE)      */
+    uint32_t reserved[1];       /*  zero; room to append without breaking ABI  */
 } VexorGuardConfig;
 
 /* Portable CRC-32 (IEEE 802.3, reflected, poly 0xEDB88320). Shared by the

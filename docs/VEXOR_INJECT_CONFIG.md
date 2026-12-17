@@ -22,6 +22,8 @@ Contoh lengkap: `src/vexor/vexor.sample.json`.
 | `expiry` | `null` / unix detik / `"YYYY-MM-DD"` / `"YYYY-MM-DDThh:mm:ss"` (UTC) | Tanggal kedaluwarsa eksplisit; menimpa `default_expired`. |
 | `report_url` | URL | Endpoint untuk laporan kegagalan integrity (HTTP POST). |
 | `license_mode` | `"offline"` \| `"online"` \| `"none"` | Mode lisensi. Hanya satu yang jalan. `offline` butuh `pub_key`, `online` butuh `license_check_url`. Kalau tak diisi tapi `pub_key` ada → otomatis `offline`; kalau tak ada keduanya → `none`. |
+| `license_fail_policy` | `"fail-closed"` \| `"fail-open"` \| `"grace"` | **Online saja.** Apa yang terjadi kalau server lisensi tak bisa dihubungi. Default `fail-closed`. (Offline tak pernah hubungi server, jadi diabaikan di mode offline.) |
+| `license_grace_days` | angka | Dipakai kalau `license_fail_policy: "grace"`: berapa hari program tetap jalan setelah cek online terakhir yang berhasil. Kalau `grace` tapi 0 → di-default ke 7. |
 | `license_check_url` | URL | Endpoint cek lisensi online (dipakai saat `license_mode: "online"`). |
 | `pub_key` | base64 SPKI DER, atau base64 32-byte mentah, atau 64-hex | Public key Ed25519 untuk verifikasi lisensi offline. 32 byte terakhir dari DER diambil. |
 | `report_template_json` | objek JSON | Template payload yang dikirim saat report; placeholder `{...}` diisi guard saat runtime (lihat bawah). |
@@ -45,10 +47,18 @@ Satu mode saja yang aktif per build (tidak ada kasus dobel):
   perpetual. Kalau `vexor.lic` hilang / tidak valid / kedaluwarsa / mesin tak cocok →
   `expired_message` lalu program dihentikan.
 - **`online`** — guard POST `{machine_id, app, event}` ke `license_check_url`. Dianggap
-  valid **hanya** jika balasan `HTTP 200` dan body memuat `"valid":true`. **Fail-closed**:
-  kalau server tak bisa dihubungi atau balasan apa pun selain itu → ditolak (program
-  dihentikan). (Perlu konfirmasi: apakah mau fail-closed seperti ini, atau fail-open saat
-  server mati?)
+  valid **hanya** jika balasan `HTTP 200` dan body memuat `"valid":true`. Kalau server
+  **menjawab tapi menolak** (status/isi lain) → selalu ditolak. Kalau server **tak bisa
+  dihubungi** (internet mati / server down / diblokir), perilakunya diatur
+  `license_fail_policy`:
+  - `fail-closed` (default) — program dihentikan. Paling aman: cek lisensi tak bisa
+    dilewati sekadar dengan memutus internet.
+  - `fail-open` — program tetap jalan. Pengguna tak terganggu kalau server Anda down,
+    tapi pembajak bisa melewati cek dengan memblokir koneksi ke server Anda.
+  - `grace` — program tetap jalan `license_grace_days` hari sejak cek online terakhir
+    yang berhasil, lalu berhenti kalau server tetap tak terjangkau. Jalan tengah.
+    Waktu sukses terakhir disimpan di file `<exe>.vxs` di samping exe (stempel waktu
+    sederhana, belum ditandatangani — bisa dipalsukan; nanti bisa diperkuat).
 
 ## Placeholder `report_template_json`
 

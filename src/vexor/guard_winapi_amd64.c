@@ -446,8 +446,12 @@ static int vexor_license_offline(const VexorGuardConfig *cfg) {
                                vexor_machine_id(), vexor_now_unix());
 }
 
-/* online: POST {machine_id} to license_url; valid iff HTTP 200 and the response
-   contains the ASCII substring "valid":true. Fails closed otherwise. */
+/* online: POST {machine_id} to license_url. Tri-state result so the dispatcher
+   can tell "server said no" (never excused) from "couldn't reach the server"
+   (subject to license_fail_policy):
+       1  = reached, HTTP 200, response contains "valid":true
+       0  = reached, but denied (any other HTTP response)
+      -1  = unreachable (could not send/receive at all)                        */
 static int vexor_contains(const u8 *h, u32 hn, const char *n) {
     u32 nn = astrlen(n), i, k;
     if (nn == 0 || hn < nn) return 0;
@@ -458,7 +462,7 @@ static int vexor_contains(const u8 *h, u32 hn, const char *n) {
     return 0;
 }
 static int vexor_license_online(const uint8_t *image_base, const VexorGuardConfig *cfg) {
-    if (!cfg->license_url_rva || !cfg->license_url_len) return 0;
+    if (!cfg->license_url_rva || !cfg->license_url_len) return -1;
     const char *url = (const char *) (image_base + cfg->license_url_rva);
     char mid[9]; u2hex8(vexor_machine_id(), mid);
     char app[260]; vexor_app_name(app, sizeof app);
@@ -475,13 +479,78 @@ static int vexor_license_online(const uint8_t *image_base, const VexorGuardConfi
     u8 resp[1024];
     if (!vexor_http_post(url, cfg->license_url_len, (const u8 *) body, (u32) o,
                          &status, resp, sizeof resp, &rlen))
-        return 0;
-    if (status != 200) return 0;
-    return vexor_contains(resp, rlen, "\"valid\":true");
+        return -1;                       /* no HTTP response => unreachable     */
+    if (status == 200 && vexor_contains(resp, rlen, "\"valid\":true")) return 1;
+    return 0;                            /* server answered but did not approve */
+}
+
+/* --- grace-period state ("<exe path>.vxs"): remember when the online check
+   last succeeded, so GRACE can keep running for N days while the server is
+   unreachable. Unsigned timestamp (best effort); a wrong/missing/failed state
+   simply yields no grace, which denies -- the safe direction. */
+typedef int (__attribute__((ms_abi)) *fnWriteFileT)(void *, const void *, u32, u32 *, void *);
+#define VEXOR_STAT_MAGIC 0x54535856u /* 'VXST' */
+static u32 vexor_state_path(const u16 *ip, u32 wlen, u16 *path, u32 cap) {
+    u32 i, j = 0;
+    if (!ip || !wlen) return 0;
+    for (i = 0; i < wlen && j < cap - 6; i++) path[j++] = ip[i];
+    { const char *s = ".vxs"; int k = 0; while (s[k] && j < cap - 1) path[j++] = (u16) s[k++]; }
+    path[j] = 0;
+    return j;
+}
+static int64_t vexor_state_read_last_ok(void) {
+    u32 wlen = 0;
+    const u16 *ip = vexor_image_path(&wlen);
+    if (!ip || !wlen) return 0;
+    u16 path[568];
+    if (!vexor_state_path(ip, wlen, path, 568)) return 0;
+    u8 buf[16];
+    if (vexor_read_file_w(path, buf, sizeof buf) < 16) return 0;
+    u32 magic = (u32) buf[0] | ((u32) buf[1] << 8) | ((u32) buf[2] << 16) | ((u32) buf[3] << 24);
+    if (magic != VEXOR_STAT_MAGIC) return 0;
+    int64_t t = 0; int i;
+    for (i = 0; i < 8; i++) t |= (int64_t) buf[8 + i] << (8 * i);
+    return t;
+}
+static void vexor_state_write_now(int64_t now) {
+    if (now <= 0) return;
+    u32 wlen = 0;
+    const u16 *ip = vexor_image_path(&wlen);
+    if (!ip || !wlen) return;
+    u16 path[568];
+    if (!vexor_state_path(ip, wlen, path, 568)) return;
+    fnCreateFileW CreateFileW = (fnCreateFileW) vexor_proc(vexor_k32(), H_CreateFileW);
+    fnWriteFileT  WriteFile   = (fnWriteFileT) vexor_proc(vexor_k32(), H_WriteFile);
+    fnCloseHandle CloseHandle = (fnCloseHandle) vexor_proc(vexor_k32(), H_CloseHandle);
+    if (!CreateFileW || !WriteFile || !CloseHandle) return;
+    u8 buf[16]; int i;
+    buf[0] = VEXOR_STAT_MAGIC & 0xFF; buf[1] = (VEXOR_STAT_MAGIC >> 8) & 0xFF;
+    buf[2] = (VEXOR_STAT_MAGIC >> 16) & 0xFF; buf[3] = (VEXOR_STAT_MAGIC >> 24) & 0xFF;
+    buf[4] = 1; buf[5] = 0; buf[6] = 0; buf[7] = 0;         /* version 1 */
+    for (i = 0; i < 8; i++) buf[8 + i] = (u8) ((now >> (8 * i)) & 0xFF);
+    /* GENERIC_WRITE 0x40000000, CREATE_ALWAYS 2, FILE_ATTRIBUTE_NORMAL 0x80 */
+    void *h = CreateFileW(path, 0x40000000u, 0, 0, 2, 0x80, 0);
+    if (h && h != (void *) (long long) -1) {
+        u32 wrote = 0; WriteFile(h, buf, 16, &wrote, 0); CloseHandle(h);
+    }
 }
 
 int vexor_license_ok(const uint8_t *image_base, const VexorGuardConfig *cfg) {
     if (cfg->license_mode == VEXOR_LICMODE_OFFLINE) return vexor_license_offline(cfg);
-    if (cfg->license_mode == VEXOR_LICMODE_ONLINE)  return vexor_license_online(image_base, cfg);
+    if (cfg->license_mode == VEXOR_LICMODE_ONLINE) {
+        int r = vexor_license_online(image_base, cfg);
+        if (r == 1) { vexor_state_write_now(vexor_now_unix()); return 1; }
+        if (r == 0) return 0;            /* server reached and denied -> stop   */
+        /* r == -1: unreachable -> apply policy */
+        if (cfg->license_fail_policy == VEXOR_LIC_FAIL_OPEN) return 1;
+        if (cfg->license_fail_policy == VEXOR_LIC_FAIL_GRACE) {
+            int64_t last = vexor_state_read_last_ok();
+            int64_t now  = vexor_now_unix();
+            int64_t win  = (int64_t) cfg->license_grace_days * 86400;
+            if (last > 0 && now > 0 && now >= last && (now - last) <= win) return 1;
+            return 0;
+        }
+        return 0;                        /* FAIL_CLOSED (default) */
+    }
     return 1; /* no mode selected: don't block */
 }
